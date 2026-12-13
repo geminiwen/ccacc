@@ -1,7 +1,7 @@
 key,scope,on_new,category,meaning,meaning_basis
-userID,account,regenerate,identity,"Random 64-hex user ID Claude Code sends with telemetry",observed
-userId,account,delete,identity,"Older spelling of userID",name
-user_id,account,delete,identity,"Oldest spelling of userID",name
+userID,account,regenerate,identity,"Random 64-hex user ID",observed
+userId,account,delete,identity,"Another spelling of userID that cccleaner also recognizes",name
+user_id,account,delete,identity,"Another spelling of userID that cccleaner also recognizes",name
 anonymousId,account,regenerate,identity,"Anonymous telemetry ID (claudecode.v1.<uuid>)",name
 machineID,account,regenerate,identity,"Random 64-hex machine ID",observed
 oauthAccount,account,delete,identity,"Logged-in account: account and organization UUIDs, email, billing type, onboarding flags",observed

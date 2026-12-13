@@ -84,6 +84,8 @@ ccacc timezone                              # Read the current session timezone
 ccacc timezone work                         # Read a saved profile's timezone
 ccacc rename work office                    # Rename a profile; login, history and YOLO choice follow
 ccacc rm work                               # Confirm deletion of that profile and stash
+ccacc export work --with-history -o work.acc # Copy profiles to one archive (plaintext logins!)
+ccacc import work.acc                       # Add an archive's profiles here; does not switch
 ccacc usage daily                           # ccusage over the current and all saved accounts
 ccacc help
 ```
@@ -250,6 +252,8 @@ then the weekly reset, login expiry and Surge policies underneath.
 | --- | --- |
 | `save <name>` | Creates a new profile or refreshes the active one; other existing names are refused. Only `claudeAiOauth` goes into `<name>.credentials`; account-bound `~/.claude.json` fields go into `<name>.json`. Save also records the independently chosen timezone and optional Surge policies. Live directories stay in place. |
 | `use <name>` | Updates the outgoing login/config backup, moves its account directories into `~/.claude/accounts/<outgoing>/`, and restores the target's saved login/config and directory stash. Saved timezone and Surge choices stay unchanged. |
+| `export` | Reads saved profiles into an `.acc` archive. Only the active profile's own backup is refreshed first (like `use` does for the outgoing account); nothing is moved. |
+| `import` | Writes only the imported profiles' files under `~/.claude/accounts`; never the Keychain, `~/.claude.json`, `.active` or live paths. |
 | `new` | Never creates a named profile. If the current login matches the active profile, it first refreshes that profile's login/config backup (like `use` does for the outgoing account) without asking. If nobody is logged in and no profile is active, it cleans without asking. Otherwise (logged out while a profile is active, a login that does not match the active profile, or a login with no active profile) it asks for confirmation first and never updates any saved profile. It then logs out and resets account state. Archive paths move into the matching active profile's stash; unmatched/unnamed paths are cleared. |
 
 ccacc writes the `Claude Code-credentials` keychain item the same way Claude Code
@@ -329,6 +333,52 @@ Surge is available, save can record policies and use applies saved choices
 `ccacc surge <name>` re-picks an account's policies, with its saved choices
 pre-selected, and applies them at once when that account is active. Picking needs
 Surge running; `ccacc help` lists the command whenever Surge is installed.
+
+## Export and import
+
+`ccacc export` copies saved profiles into one `.acc` file, for example to move them
+to another Mac; `ccacc import` adds them there.
+
+```bash
+ccacc export                                # Tick profiles in a picker (Space, a = all, Return)
+ccacc export work personal                  # Named profiles, without history
+ccacc export work --with-history -o ~/work.acc
+ccacc import ~/work.acc                     # Asks rename / skip / overwrite on a name clash
+ccacc import ~/work.acc --rename work=office # Non-interactive: import 'work' as 'office'
+```
+
+The archive is **not encrypted**: it holds each profile's plaintext Claude login
+tokens. It is written with mode 600, never over an existing file
+(default name `./ccacc-YYYYMMDD-HHMMSS.acc`); keep it private and delete it once
+imported. Each profile carries its login, account-bound config, timezone, weekly
+reset and Surge choices. History (the archive paths listed above) is left out
+unless you pass `--with-history`; symlinks in it are skipped. When the active
+profile is exported, its backup is first refreshed from the Keychain and
+`~/.claude.json`, exactly as `use` does when switching away, and its history is
+copied from the live `~/.claude` paths. Claude Code may keep running: nothing is
+moved and `~/.claude.json` is not changed.
+
+Import never switches accounts. It leaves the Keychain, `~/.claude.json`, the
+active profile, the YOLO choice and live `~/.claude` paths alone; imported
+history goes into the profile's stash, and `ccacc use <name>` switches to it.
+When a name already exists here, a terminal asks per profile whether to rename,
+skip or overwrite it; overwriting the active profile is refused. Without a
+terminal, every clash needs a matching `--rename old=new`, or the import stops
+before writing anything. Overwriting replaces the login, config and weekly reset
+together; the timezone, Surge choices and history are replaced only when the
+archive carries them, so a profile's existing history survives an archive
+without one. Each profile lands as a whole: what it replaces is kept aside until
+the new files are in place and put back if anything fails.
+
+The archive is treated as untrusted: entries that are links, devices, absolute
+paths or `..` paths, unknown items, invalid names, logins, timezones or a
+manifest from a newer format are refused before anything is written. Only the
+account-bound `~/.claude.json` keys of a profile are imported. Those still
+include per-project settings (such as allowed tools and project MCP servers), so
+only import archives you made yourself.
+
+Using the same login on two computers may make one side's token stop working
+after the other refreshes it; log in again there if that happens.
 
 ## Usage across accounts
 

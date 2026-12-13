@@ -21,8 +21,12 @@ ROOT = Path(__file__).resolve().parent.parent
 CSV_PATH = ROOT / "docs" / "claude-json-keys.csv"
 CCACC_PATH = ROOT / "ccacc"
 
-COLUMNS = ["key", "scope", "on_new", "category", "meaning", "meaning_basis"]
+COLUMNS = ["key", "scope", "bound_to", "on_new", "category", "meaning", "meaning_basis"]
+# scope: what ccacc does on a switch. bound_to: what the value itself belongs to -- the account
+# (comes from the account, organization or subscription, or holds their IDs), this device
+# (local IDs, install, paths, apps), none (preferences and habits), or unknown.
 SCOPES = {"account", "dropped", "shared"}
+BOUNDS = {"account", "device", "none", "unknown"}
 ON_NEW = {"delete", "regenerate", "set-false", "reset-0", "reset-empty", "reset-now",
           "zero-values", "keep-project-mcp", "keep"}
 BASES = {"observed", "name"}
@@ -44,7 +48,8 @@ def load_rows(path=CSV_PATH):
         if key in seen:
             problems.append(f"line {number}: {key} is listed twice")
         seen.add(key)
-        for column, allowed in (("scope", SCOPES), ("on_new", ON_NEW), ("meaning_basis", BASES)):
+        for column, allowed in (("scope", SCOPES), ("bound_to", BOUNDS), ("on_new", ON_NEW),
+                                ("meaning_basis", BASES)):
             if row[column] not in allowed:
                 problems.append(f"line {number}: {key} has {column} {row[column]!r}")
         if not row["meaning"] or not row["category"]:
@@ -53,6 +58,9 @@ def load_rows(path=CSV_PATH):
             problems.append(f"line {number}: shared key {key} must have on_new keep")
         if row["scope"] == "dropped" and row["on_new"] != "delete":
             problems.append(f"line {number}: dropped key {key} must have on_new delete")
+        if row["scope"] == "shared" and row["bound_to"] in ("account", "unknown"):
+            problems.append(f"line {number}: {key} is bound to {row['bound_to']} but shared; "
+                            "it would carry one account's data into another")
     return rows, problems
 
 

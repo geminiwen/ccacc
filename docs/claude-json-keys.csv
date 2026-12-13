@@ -1,145 +1,145 @@
-key,scope,on_new,category,meaning,meaning_basis
-userID,account,regenerate,identity,"Random 64-hex user ID",observed
-userId,account,delete,identity,"Another spelling of userID that cccleaner also recognizes",name
-user_id,account,delete,identity,"Another spelling of userID that cccleaner also recognizes",name
-anonymousId,account,regenerate,identity,"Anonymous telemetry ID (claudecode.v1.<uuid>)",name
-machineID,account,regenerate,identity,"Random 64-hex machine ID",observed
-oauthAccount,account,delete,identity,"Logged-in account: account and organization UUIDs, email, billing type, onboarding flags",observed
-chromeExtension,account,delete,account cache,"Claude in Chrome extension pairing state",name
-cachedChromeExtensionInstalled,account,delete,account cache,"Whether the Claude in Chrome extension was detected",observed
-hasCompletedOnboarding,account,set-false,onboarding,"First-run onboarding finished; new sets it to false so onboarding runs again",observed
-lastOnboardingVersion,account,delete,onboarding,"Claude Code version that last ran onboarding",observed
-firstStartTime,account,delete,install history,"Time Claude Code first started",observed
-firstStartVersion,account,delete,install history,"Claude Code version at first start",name
-claudeCodeFirstTokenDate,account,reset-now,install history,"Time of the first model response; new sets it to the current time",observed
-lastReleaseNotesSeen,account,delete,notice state,"Release notes version last shown",observed
-cachedChangelog,account,delete,account cache,"Cached release notes",name
-changelogLastFetched,account,reset-0,account cache,"When the changelog was last fetched",observed
-cachedStatsigGates,account,delete,feature flags,"Statsig feature gates evaluated for the account",name
-cachedDynamicConfigs,account,delete,feature flags,"Statsig dynamic configs evaluated for the account",name
-cachedGrowthBookFeatures,account,delete,feature flags,"GrowthBook feature flag values evaluated for the account",observed
-cachedGrowthBookFeaturesAt,account,delete,feature flags,"When cachedGrowthBookFeatures was fetched",observed
-cachedFeatureFlags,account,delete,feature flags,"Feature flag values evaluated for the account",observed
-cachedFeatureFlagsAt,account,delete,feature flags,"When cachedFeatureFlags was fetched",observed
-cachedExperimentData,account,delete,feature flags,"Experiment assignments for the account",observed
-cachedExperimentFeatures,account,delete,feature flags,"Experiment feature list for the account",observed
-metricsStatusCache,account,delete,account cache,"Whether metrics reporting is enabled for the organization",name
-clientDataCache,account,delete,account cache,"Server-provided client data",name
-clientDataCacheSlots,account,delete,account cache,"Server-provided client data, one slot per entry",observed
-cachedArtifactRoster,account,delete,account cache,"Artifacts published by the account",name
-cachedUsageUtilization,account,delete,subscription,"Plan usage figures",name
-additionalModelCostsCache,account,delete,subscription,"Per-model cost information for the account",observed
-additionalModelOptionsCache,account,delete,subscription,"Extra model options offered to the account",observed
-additionalModelOptionsAnsweredAt,account,delete,subscription,"When the extra model options prompt was answered",observed
-modelAccessCache,account,delete,subscription,"Models the account can use",observed
-orgModelDefaultCache,account,delete,subscription,"Organization default model",name
-s1mAccessCache,account,reset-empty,subscription,"Long-context model access for the account",name
-hasAvailableSubscription,account,delete,subscription,"Whether the account has a subscription available",observed
-cachedExtraUsageDisabledReason,account,delete,subscription,"Why extra usage is unavailable to the account",observed
-overageCreditGrantCache,account,delete,subscription,"Overage credit grant for the account",name
-apiCreditLinkStatusCache,account,delete,subscription,"API credit link status for the account",observed
-passesEligibilityCache,account,reset-empty,subscription,"Guest pass eligibility",name
-passesUpsellSeenCount,account,reset-0,notice state,"Times the guest pass upsell was shown",name
-passesLastSeenRemaining,account,reset-0,notice state,"Guest passes left when last shown",name
-hasVisitedPasses,account,delete,notice state,"Whether the guest passes page was opened",name
-hasVisitedExtraUsage,account,delete,notice state,"Whether the extra usage page was opened",name
-subscriptionNoticeCount,account,delete,notice state,"Times a subscription notice was shown",name
-overageCreditUpsellSeenCount,account,delete,notice state,"Times the overage credit upsell was shown",name
-fotwUpsellFulfilled,account,delete,notice state,"Whether a promotional upsell was taken up",name
-autoModeClassifierBillingNoticeAcknowledgedAt,account,delete,notice state,"When the auto mode classifier billing notice was acknowledged",name
-autoDefaultNoticeOnAccount,account,delete,notice state,"Account the auto mode default notice was shown for",name
-hasSeenAutoDefaultNotice,account,delete,notice state,"Whether the auto mode default notice was shown",observed
-hasSeenAutoDefaultNudge,account,delete,notice state,"Whether the auto mode default nudge was shown",observed
-fullscreenUpsellSeenCount,account,delete,notice state,"Times the fullscreen upsell was shown",observed
-remoteControlUpsellSeenCount,account,reset-0,notice state,"Times the Remote Control upsell was shown",observed
-promoStartupSeenCount,account,delete,notice state,"Times the startup promotion was shown",observed
-promoStartupStatusCache,account,delete,notice state,"Startup promotion eligibility",name
-announcementImpressions,account,delete,notice state,"Announcements shown, by announcement",observed
-seenNotifications,account,delete,notice state,"One-time notifications already shown",observed
-opus1mMergeNoticeSeenCount,account,reset-0,notice state,"Times a model change notice was shown",name
-voiceNoticeSeenCount,account,reset-0,notice state,"Times the voice mode notice was shown",name
-hasShownOpus45Notice,account,delete,notice state,"Whether the Opus 4.5 notice was shown",name
-fable51OrgPickMoveDone,account,delete,notice state,"Whether the organization model pick move was done for the account",observed
-managedSettingsNoticeSeenOrg,account,delete,notice state,"Organization UUID whose managed settings notice was shown",observed
-mcpNeedsAuthNoticed,account,delete,notice state,"MCP servers already flagged as needing sign-in",observed
-groveChoiceSeenAt,account,delete,privacy,"When the data sharing choice was shown, by account",observed
-groveConfigCache,account,reset-empty,privacy,"Data sharing policy for the account",name
-trainingConsentSettledAt,account,delete,privacy,"When training data consent was settled, one <accountUuid>/<orgUuid> entry each; save keeps only the logged-in account's entries",observed
-penguinModeOrgEnabled,account,delete,subscription,"Organization-level feature switch",observed
-claudeAiMcpEverConnected,account,delete,account cache,"claude.ai connectors that have connected",observed
-githubWebConnectionStatusCache,account,delete,account cache,"GitHub connection status for web sessions",name
-hasRemoteEnvironment,account,delete,account cache,"Whether the account has a remote environment",observed
-bridgeOauthDeadExpiresAt,account,delete,account cache,"Remote Control bridge sign-in failure backoff end",observed
-bridgeOauthDeadFailCount,account,delete,account cache,"Remote Control bridge sign-in failures",observed
-replBridgePlaceholders,account,delete,account cache,"Remote Control bridge placeholder records",name
-autoCompactWindowsCache,account,delete,account cache,"Auto-compact context window sizes",name
-rcLongTurnNudgeSeenCount,account,delete,notice state,"Times the Remote Control nudge after a long turn was shown",observed
-rcLongTurnNudgeSeenKey,account,delete,notice state,"Key of the last Remote Control long turn nudge",observed
-numStartups,account,reset-0,usage,"Number of Claude Code starts",observed
-btwUseCount,account,reset-0,usage,"Number of /btw uses",observed
-promptQueueUseCount,account,reset-0,usage,"Number of queued prompts",observed
-slackAppInstallCount,account,reset-0,usage,"Number of Slack app install prompts",name
-autoPermissionsNotificationCount,account,reset-0,usage,"Number of auto permission notifications",name
-ideHintShownCount,account,reset-0,usage,"Times the IDE hint was shown",name
-closedIssuesLastChecked,account,reset-0,usage,"When closed issues were last checked",observed
-lastPlanModeUse,account,reset-0,usage,"When plan mode was last used",name
-opusProMigrationTimestamp,account,reset-0,usage,"When the Opus Pro migration ran",name
-routineFiredWatermark,account,reset-now,usage,"Time of the last scheduled routine run; new sets it to the current time",name
-skillUsage,account,reset-empty,usage,"Use counts by skill",observed
-toolUsage,account,reset-empty,usage,"Use counts by tool",name
-pluginUsage,account,zero-values,usage,"Use counts by plugin",observed
-agentLastUsed,account,zero-values,usage,"When each agent was last used",observed
-feedbackSurveyState,account,zero-values,usage,"Feedback survey timing",observed
-tipsHistory,account,zero-values,usage,"When each tip was last shown",observed
-tipLifetimeShownCounts,account,zero-values,usage,"Times each tip was shown",observed
-tipsHistoryByCommand,account,delete,usage,"Tips shown, by command",observed
-lastShownEmergencyTip,account,delete,usage,"Emergency tip last shown",name
-companion,account,delete,usage,"Companion character state",name
-hasUsedStash,account,delete,usage,"Whether prompt stash was used",observed
-hasUsedRemoteControl,account,delete,usage,"Whether Remote Control was used",observed
-hasUsedAgentsFleet,account,delete,usage,"Whether the agents fleet was used",observed
-hasOpenedAgentsView,account,delete,usage,"Whether the agents view was opened",observed
-lspRecommendationIgnoredCount,account,delete,usage,"Times an LSP plugin recommendation was ignored",observed
-promptSuggestionUnusedStreak,account,delete,usage,"Prompt suggestions in a row that were not used",observed
-feedbackDraftsTurnOffPromptDeclines,account,delete,usage,"Times the offer to turn off feedback drafts was declined",observed
-hasSeenTasksHint,account,delete,usage,"Whether the tasks hint was shown",observed
-hasSeenAutoModeEntryWarning,account,delete,usage,"Whether the warning on entering auto mode was shown",observed
-hasSeenAutoModeOutsideReadPrompt,account,delete,usage,"Whether the auto mode prompt about reads outside the project was shown",observed
-effortCalloutV2Dismissed,account,delete,usage,"Whether the effort callout was dismissed",observed
-remoteDialogSeen,account,delete,usage,"Whether the remote session dialog was shown",observed
-hasCompletedClaudeInChromeOnboarding,account,delete,usage,"Whether Claude in Chrome onboarding was finished",observed
-projects,account,keep-project-mcp,project history,"Per-folder history, trust, allowed tools and MCP choices; new keeps only MCP definitions and selections",observed
-githubRepoPaths,account,delete,project history,"GitHub repositories mapped to local clone folders",observed
-knownAccounts,dropped,delete,cross-account,"Every account that logged in on this computer: email and organizations, keyed by account UUID",observed
-metricsStatusCacheByPrincipal,dropped,delete,cross-account,"Metrics status, keyed by account and organization",observed
-privacyCheckupCache,dropped,delete,cross-account,"Privacy checkup state, keyed by account",name
-privacyCheckupShown,dropped,delete,cross-account,"When the privacy checkup was shown, keyed by account",name
-passesLastSeenByOrg,dropped,delete,cross-account,"Guest passes last seen, keyed by organization",name
-lowerAutoWindowAskedOf,dropped,delete,cross-account,"Accounts asked about a smaller auto-compact window",observed
-lowerAutoWindowToldTo,dropped,delete,cross-account,"Accounts told about a smaller auto-compact window",observed
-lowerAutoWindowAnsweredBy,dropped,delete,cross-account,"Accounts that answered about a smaller auto-compact window",observed
-mcpServers,shared,keep,MCP,"User-scope MCP server definitions",observed
-installMethod,shared,keep,install,"How Claude Code was installed (for example native)",observed
-autoUpdates,shared,keep,install,"Whether Claude Code updates itself",observed
-autoUpdatesProtectedForNative,shared,keep,install,"Auto-update protection for the native install",observed
-versionBeforeUpdate,shared,keep,install,"Claude Code version before the last update",observed
-lastClawdEntranceVersion,shared,keep,install,"Claude Code version the start-up animation last played for",observed
-migrationVersion,shared,keep,migration,"Last settings migration run on this computer",observed
-opusProMigrationComplete,shared,keep,migration,"Whether a model setting migration ran",observed
-sonnet1m45MigrationComplete,shared,keep,migration,"Whether a model setting migration ran",observed
-unpinOpus47LaunchEffort,shared,keep,migration,"Whether a pinned effort setting migration ran",observed
-unpinOpus48LaunchEffort,shared,keep,migration,"Whether a pinned effort setting migration ran",observed
-hasResetAutoModeOptInForDefaultOffer,shared,keep,migration,"Whether the auto mode opt-in was reset once for the default offer; kept shared so a switch never reruns it",observed
-autoConnectIde,shared,keep,preference,"Connect to the IDE automatically",observed
-agentPushNotifEnabled,shared,keep,preference,"Push notifications from agents",observed
-claudeInChromeDefaultEnabled,shared,keep,preference,"Enable Claude in Chrome by default",observed
-companionMuted,shared,keep,preference,"Companion character muted",observed
-copyOnSelect,shared,keep,preference,"Copy text when it is selected",observed
-deepLinkTerminal,shared,keep,preference,"Terminal app that opens claude:// links",observed
-diffSidebarOpen,shared,keep,preference,"Diff sidebar open",observed
-showSpinnerTree,shared,keep,preference,"Show the spinner tree",observed
-workflowSizeGuideline,shared,keep,preference,"Workflow size guideline",observed
-claudeCodeHints,shared,keep,plugin,"Plugins Claude Code suggested",observed
-pluginUsageLspGraceAppliedIds,shared,keep,plugin,"Plugins given the LSP grace period",observed
-officialMarketplaceAutoInstallAttempted,shared,keep,plugin,"Whether installing the official plugin marketplace was tried",observed
-officialMarketplaceAutoInstalled,shared,keep,plugin,"Whether the official plugin marketplace was installed",observed
+key,scope,bound_to,on_new,category,meaning,meaning_basis
+userID,account,device,regenerate,identity,"Random 64-hex user ID",observed
+userId,account,device,delete,identity,"Another spelling of userID that cccleaner also recognizes",name
+user_id,account,device,delete,identity,"Another spelling of userID that cccleaner also recognizes",name
+anonymousId,account,device,regenerate,identity,"Anonymous telemetry ID (claudecode.v1.<uuid>)",name
+machineID,account,device,regenerate,identity,"Random 64-hex machine ID",observed
+oauthAccount,account,account,delete,identity,"Logged-in account: account and organization UUIDs, email, billing type, onboarding flags",observed
+chromeExtension,account,account,delete,account cache,"Claude in Chrome extension pairing state",name
+cachedChromeExtensionInstalled,account,device,delete,account cache,"Whether the Claude in Chrome extension was detected",observed
+hasCompletedOnboarding,account,device,set-false,onboarding,"First-run onboarding finished; new sets it to false so onboarding runs again",observed
+lastOnboardingVersion,account,device,delete,onboarding,"Claude Code version that last ran onboarding",observed
+firstStartTime,account,device,delete,install history,"Time Claude Code first started",observed
+firstStartVersion,account,device,delete,install history,"Claude Code version at first start",name
+claudeCodeFirstTokenDate,account,device,reset-now,install history,"Time of the first model response; new sets it to the current time",observed
+lastReleaseNotesSeen,account,device,delete,notice state,"Release notes version last shown",observed
+cachedChangelog,account,none,delete,account cache,"Cached release notes",name
+changelogLastFetched,account,none,reset-0,account cache,"When the changelog was last fetched",observed
+cachedStatsigGates,account,account,delete,feature flags,"Statsig feature gates evaluated for the account",name
+cachedDynamicConfigs,account,account,delete,feature flags,"Statsig dynamic configs evaluated for the account",name
+cachedGrowthBookFeatures,account,account,delete,feature flags,"GrowthBook feature flag values evaluated for the account",observed
+cachedGrowthBookFeaturesAt,account,account,delete,feature flags,"When cachedGrowthBookFeatures was fetched",observed
+cachedFeatureFlags,account,account,delete,feature flags,"Feature flag values evaluated for the account",observed
+cachedFeatureFlagsAt,account,account,delete,feature flags,"When cachedFeatureFlags was fetched",observed
+cachedExperimentData,account,account,delete,feature flags,"Experiment assignments for the account",observed
+cachedExperimentFeatures,account,account,delete,feature flags,"Experiment feature list for the account",observed
+metricsStatusCache,account,account,delete,account cache,"Whether metrics reporting is enabled for the organization",name
+clientDataCache,account,account,delete,account cache,"Server-provided client data",name
+clientDataCacheSlots,account,account,delete,account cache,"Server-provided client data, one slot per entry",observed
+cachedArtifactRoster,account,account,delete,account cache,"Artifacts published by the account",name
+cachedUsageUtilization,account,account,delete,subscription,"Plan usage figures",name
+additionalModelCostsCache,account,account,delete,subscription,"Per-model cost information for the account",observed
+additionalModelOptionsCache,account,account,delete,subscription,"Extra model options offered to the account",observed
+additionalModelOptionsAnsweredAt,account,account,delete,subscription,"When the extra model options prompt was answered",observed
+modelAccessCache,account,account,delete,subscription,"Models the account can use",observed
+orgModelDefaultCache,account,account,delete,subscription,"Organization default model",name
+s1mAccessCache,account,account,reset-empty,subscription,"Long-context model access for the account",name
+hasAvailableSubscription,account,account,delete,subscription,"Whether the account has a subscription available",observed
+cachedExtraUsageDisabledReason,account,account,delete,subscription,"Why extra usage is unavailable to the account",observed
+overageCreditGrantCache,account,account,delete,subscription,"Overage credit grant for the account",name
+apiCreditLinkStatusCache,account,account,delete,subscription,"API credit link status for the account",observed
+passesEligibilityCache,account,account,reset-empty,subscription,"Guest pass eligibility",name
+passesUpsellSeenCount,account,account,reset-0,notice state,"Times the guest pass upsell was shown",name
+passesLastSeenRemaining,account,account,reset-0,notice state,"Guest passes left when last shown",name
+hasVisitedPasses,account,account,delete,notice state,"Whether the guest passes page was opened",name
+hasVisitedExtraUsage,account,account,delete,notice state,"Whether the extra usage page was opened",name
+subscriptionNoticeCount,account,account,delete,notice state,"Times a subscription notice was shown",name
+overageCreditUpsellSeenCount,account,account,delete,notice state,"Times the overage credit upsell was shown",name
+fotwUpsellFulfilled,account,account,delete,notice state,"Whether a promotional upsell was taken up",name
+autoModeClassifierBillingNoticeAcknowledgedAt,account,account,delete,notice state,"When the auto mode classifier billing notice was acknowledged",name
+autoDefaultNoticeOnAccount,account,account,delete,notice state,"Account the auto mode default notice was shown for",name
+hasSeenAutoDefaultNotice,account,account,delete,notice state,"Whether the auto mode default notice was shown",observed
+hasSeenAutoDefaultNudge,account,account,delete,notice state,"Whether the auto mode default nudge was shown",observed
+fullscreenUpsellSeenCount,account,none,delete,notice state,"Times the fullscreen upsell was shown",observed
+remoteControlUpsellSeenCount,account,none,reset-0,notice state,"Times the Remote Control upsell was shown",observed
+promoStartupSeenCount,account,account,delete,notice state,"Times the startup promotion was shown",observed
+promoStartupStatusCache,account,account,delete,notice state,"Startup promotion eligibility",name
+announcementImpressions,account,none,delete,notice state,"Announcements shown, by announcement",observed
+seenNotifications,account,none,delete,notice state,"One-time notifications already shown",observed
+opus1mMergeNoticeSeenCount,account,none,reset-0,notice state,"Times a model change notice was shown",name
+voiceNoticeSeenCount,account,none,reset-0,notice state,"Times the voice mode notice was shown",name
+hasShownOpus45Notice,account,none,delete,notice state,"Whether the Opus 4.5 notice was shown",name
+fable51OrgPickMoveDone,account,account,delete,notice state,"Whether the organization model pick move was done for the account",observed
+managedSettingsNoticeSeenOrg,account,account,delete,notice state,"Organization UUID whose managed settings notice was shown",observed
+mcpNeedsAuthNoticed,account,none,delete,notice state,"MCP servers already flagged as needing sign-in",observed
+groveChoiceSeenAt,account,account,delete,privacy,"When the data sharing choice was shown, by account",observed
+groveConfigCache,account,account,reset-empty,privacy,"Data sharing policy for the account",name
+trainingConsentSettledAt,account,account,delete,privacy,"When training data consent was settled, one <accountUuid>/<orgUuid> entry each; save keeps only the logged-in account's entries",observed
+penguinModeOrgEnabled,account,account,delete,subscription,"Organization-level feature switch",observed
+claudeAiMcpEverConnected,account,account,delete,account cache,"claude.ai connectors that have connected",observed
+githubWebConnectionStatusCache,account,account,delete,account cache,"GitHub connection status for web sessions",name
+hasRemoteEnvironment,account,account,delete,account cache,"Whether the account has a remote environment",observed
+bridgeOauthDeadExpiresAt,account,account,delete,account cache,"Remote Control bridge sign-in failure backoff end",observed
+bridgeOauthDeadFailCount,account,account,delete,account cache,"Remote Control bridge sign-in failures",observed
+replBridgePlaceholders,account,account,delete,account cache,"Remote Control bridge placeholder records",name
+autoCompactWindowsCache,account,unknown,delete,account cache,"Auto-compact context window sizes",name
+rcLongTurnNudgeSeenCount,account,none,delete,notice state,"Times the Remote Control nudge after a long turn was shown",observed
+rcLongTurnNudgeSeenKey,account,none,delete,notice state,"Key of the last Remote Control long turn nudge",observed
+numStartups,account,device,reset-0,usage,"Number of Claude Code starts",observed
+btwUseCount,account,none,reset-0,usage,"Number of /btw uses",observed
+promptQueueUseCount,account,none,reset-0,usage,"Number of queued prompts",observed
+slackAppInstallCount,account,none,reset-0,usage,"Number of Slack app install prompts",name
+autoPermissionsNotificationCount,account,none,reset-0,usage,"Number of auto permission notifications",name
+ideHintShownCount,account,none,reset-0,usage,"Times the IDE hint was shown",name
+closedIssuesLastChecked,account,none,reset-0,usage,"When closed issues were last checked",observed
+lastPlanModeUse,account,none,reset-0,usage,"When plan mode was last used",name
+opusProMigrationTimestamp,account,device,reset-0,usage,"When the Opus Pro migration ran",name
+routineFiredWatermark,account,unknown,reset-now,usage,"Time of the last scheduled routine run; new sets it to the current time",name
+skillUsage,account,none,reset-empty,usage,"Use counts by skill",observed
+toolUsage,account,none,reset-empty,usage,"Use counts by tool",name
+pluginUsage,account,none,zero-values,usage,"Use counts by plugin",observed
+agentLastUsed,account,none,zero-values,usage,"When each agent was last used",observed
+feedbackSurveyState,account,none,zero-values,usage,"Feedback survey timing",observed
+tipsHistory,account,none,zero-values,usage,"When each tip was last shown",observed
+tipLifetimeShownCounts,account,none,zero-values,usage,"Times each tip was shown",observed
+tipsHistoryByCommand,account,none,delete,usage,"Tips shown, by command",observed
+lastShownEmergencyTip,account,none,delete,usage,"Emergency tip last shown",name
+companion,account,none,delete,usage,"Companion character state",name
+hasUsedStash,account,none,delete,usage,"Whether prompt stash was used",observed
+hasUsedRemoteControl,account,none,delete,usage,"Whether Remote Control was used",observed
+hasUsedAgentsFleet,account,none,delete,usage,"Whether the agents fleet was used",observed
+hasOpenedAgentsView,account,none,delete,usage,"Whether the agents view was opened",observed
+lspRecommendationIgnoredCount,account,none,delete,usage,"Times an LSP plugin recommendation was ignored",observed
+promptSuggestionUnusedStreak,account,none,delete,usage,"Prompt suggestions in a row that were not used",observed
+feedbackDraftsTurnOffPromptDeclines,account,none,delete,usage,"Times the offer to turn off feedback drafts was declined",observed
+hasSeenTasksHint,account,none,delete,usage,"Whether the tasks hint was shown",observed
+hasSeenAutoModeEntryWarning,account,none,delete,usage,"Whether the warning on entering auto mode was shown",observed
+hasSeenAutoModeOutsideReadPrompt,account,none,delete,usage,"Whether the auto mode prompt about reads outside the project was shown",observed
+effortCalloutV2Dismissed,account,none,delete,usage,"Whether the effort callout was dismissed",observed
+remoteDialogSeen,account,none,delete,usage,"Whether the remote session dialog was shown",observed
+hasCompletedClaudeInChromeOnboarding,account,device,delete,usage,"Whether Claude in Chrome onboarding was finished",observed
+projects,account,device,keep-project-mcp,project history,"Per-folder history, trust, allowed tools and MCP choices; new keeps only MCP definitions and selections",observed
+githubRepoPaths,account,device,delete,project history,"GitHub repositories mapped to local clone folders",observed
+knownAccounts,dropped,account,delete,cross-account,"Every account that logged in on this computer: email and organizations, keyed by account UUID",observed
+metricsStatusCacheByPrincipal,dropped,account,delete,cross-account,"Metrics status, keyed by account and organization",observed
+privacyCheckupCache,dropped,account,delete,cross-account,"Privacy checkup state, keyed by account",name
+privacyCheckupShown,dropped,account,delete,cross-account,"When the privacy checkup was shown, keyed by account",name
+passesLastSeenByOrg,dropped,account,delete,cross-account,"Guest passes last seen, keyed by organization",name
+lowerAutoWindowAskedOf,dropped,account,delete,cross-account,"Accounts asked about a smaller auto-compact window",observed
+lowerAutoWindowToldTo,dropped,account,delete,cross-account,"Accounts told about a smaller auto-compact window",observed
+lowerAutoWindowAnsweredBy,dropped,account,delete,cross-account,"Accounts that answered about a smaller auto-compact window",observed
+mcpServers,shared,device,keep,MCP,"User-scope MCP server definitions",observed
+installMethod,shared,device,keep,install,"How Claude Code was installed (for example native)",observed
+autoUpdates,shared,device,keep,install,"Whether Claude Code updates itself",observed
+autoUpdatesProtectedForNative,shared,device,keep,install,"Auto-update protection for the native install",observed
+versionBeforeUpdate,shared,device,keep,install,"Claude Code version before the last update",observed
+lastClawdEntranceVersion,shared,device,keep,install,"Claude Code version the start-up animation last played for",observed
+migrationVersion,shared,device,keep,migration,"Last settings migration run on this computer",observed
+opusProMigrationComplete,shared,device,keep,migration,"Whether a model setting migration ran",observed
+sonnet1m45MigrationComplete,shared,device,keep,migration,"Whether a model setting migration ran",observed
+unpinOpus47LaunchEffort,shared,device,keep,migration,"Whether a pinned effort setting migration ran",observed
+unpinOpus48LaunchEffort,shared,device,keep,migration,"Whether a pinned effort setting migration ran",observed
+hasResetAutoModeOptInForDefaultOffer,shared,device,keep,migration,"Whether the auto mode opt-in was reset once for the default offer; kept shared so a switch never reruns it",observed
+autoConnectIde,shared,none,keep,preference,"Connect to the IDE automatically",observed
+agentPushNotifEnabled,shared,none,keep,preference,"Push notifications from agents",observed
+claudeInChromeDefaultEnabled,shared,none,keep,preference,"Enable Claude in Chrome by default",observed
+companionMuted,shared,none,keep,preference,"Companion character muted",observed
+copyOnSelect,shared,none,keep,preference,"Copy text when it is selected",observed
+deepLinkTerminal,shared,device,keep,preference,"Terminal app that opens claude:// links",observed
+diffSidebarOpen,shared,none,keep,preference,"Diff sidebar open",observed
+showSpinnerTree,shared,none,keep,preference,"Show the spinner tree",observed
+workflowSizeGuideline,shared,none,keep,preference,"Workflow size guideline",observed
+claudeCodeHints,shared,device,keep,plugin,"Plugins Claude Code suggested",observed
+pluginUsageLspGraceAppliedIds,shared,device,keep,plugin,"Plugins given the LSP grace period",observed
+officialMarketplaceAutoInstallAttempted,shared,device,keep,plugin,"Whether installing the official plugin marketplace was tried",observed
+officialMarketplaceAutoInstalled,shared,device,keep,plugin,"Whether the official plugin marketplace was installed",observed

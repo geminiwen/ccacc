@@ -306,9 +306,11 @@ backup and in `~/.claude.json`.
 
 [`docs/claude-json-keys.csv`](docs/claude-json-keys.csv) lists every known
 `~/.claude.json` key: whether it follows the account (`account`), is deleted on a
-switch (`dropped`) or stays shared (`shared`), what `new` does to it, and what it
-means (`meaning_basis` says whether that was checked against a real value or only
-read from the name). After a Claude Code update, run
+switch (`dropped`) or stays shared (`shared`), what the value itself belongs to
+(`bound_to`: the `account`, this `device`, `none` for preferences and habits, or
+`unknown`), what `new` does to it, and what it means (`meaning_basis` says whether
+that was checked against a real value or only read from the name). A key bound to
+the account, or not yet known, is never shared. After a Claude Code update, run
 `uv run --no-project python scripts/check_claude_json_keys.py` from this folder: it
 checks the table against ccacc and lists any key in your `~/.claude.json` the table
 does not cover yet. It prints key names only, never values.

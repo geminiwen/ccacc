@@ -46,6 +46,25 @@ class ClaudeJsonKeysTests(unittest.TestCase):
         problems = check.check_ccacc(rows, SOURCE)
         self.assertIn("knownAccounts is in DROPPED_KEYS but missing from the CSV", problems)
 
+    def test_account_bound_keys_are_never_shared(self):
+        for row in self.rows:
+            if row["scope"] == "shared":
+                self.assertIn(row["bound_to"], ("device", "none"), row["key"])
+        self.assertEqual(self.row("knownAccounts")["bound_to"], "account")
+        self.assertEqual(self.row("machineID")["bound_to"], "device")
+        self.assertEqual(self.row("copyOnSelect")["bound_to"], "none")
+
+        text = check.CSV_PATH.read_text()
+        for line, bound in (('mcpServers,shared,device,', 'mcpServers,shared,account,'),
+                            ('mcpServers,shared,device,', 'mcpServers,shared,unknown,')):
+            self.assertIn(line, text)
+            with tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "keys.csv"
+                path.write_text(text.replace(line, bound, 1))
+                _, problems = check.load_rows(path)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("mcpServers is bound to", problems[0])
+
     def test_config_comparison_prints_key_names_only(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "claude.json"

@@ -51,9 +51,11 @@ SURGE_APP="/Applications/Surge.app"
 
 # Account-bound keys of ~/.claude.json: everything cccleaner clears or resets (identity IDs,
 # account caches, per-install counters and usage, project history, repo paths, bridge records).
-# Everything else (mcpServers, settings, ...) stays shared between accounts
+# Everything else (mcpServers, settings, ...) stays shared between accounts.
+# docs/claude-json-keys.csv lists every known key with its meaning; keep it in step with this list,
+# DROPPED_KEYS and reset_account_state (scripts/check_claude_json_keys.py checks them).
 ACCOUNT_KEYS='[
-    "userID", "userId", "anonymousId", "machineID",
+    "userID", "userId", "user_id", "anonymousId", "machineID",
     "oauthAccount", "chromeExtension", "hasShownOpus45Notice", "hasCompletedOnboarding",
     "cachedChangelog", "cachedStatsigGates", "cachedDynamicConfigs", "cachedGrowthBookFeatures",
     "cachedGrowthBookFeaturesAt", "metricsStatusCache", "clientDataCache", "clientDataCacheSlots",

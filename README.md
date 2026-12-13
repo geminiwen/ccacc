@@ -304,6 +304,15 @@ already-active profile leaves them alone. `trainingConsentSettledAt` is backed u
 with the account, but only the logged-in account's own entries are kept, in the
 backup and in `~/.claude.json`.
 
+[`docs/claude-json-keys.csv`](docs/claude-json-keys.csv) lists every known
+`~/.claude.json` key: whether it follows the account (`account`), is deleted on a
+switch (`dropped`) or stays shared (`shared`), what `new` does to it, and what it
+means (`meaning_basis` says whether that was checked against a real value or only
+read from the name). After a Claude Code update, run
+`uv run --no-project python scripts/check_claude_json_keys.py` from this folder: it
+checks the table against ccacc and lists any key in your `~/.claude.json` the table
+does not cover yet. It prints key names only, never values.
+
 MCP OAuth stays shared: new login backups hold only `claudeAiOauth`, and unrelated
 credential fields are never restored from them. A backup written by an older ccacc
 that still carries `mcpOAuth` writes those entries back on restore, replacing live

@@ -81,7 +81,12 @@ ACCOUNT_KEYS='[
     "cachedFeatureFlags", "cachedFeatureFlagsAt", "firstStartVersion",
     "autoDefaultNoticeOnAccount", "subscriptionNoticeCount", "overageCreditUpsellSeenCount",
     "hasVisitedExtraUsage", "hasVisitedPasses", "fotwUpsellFulfilled", "fable51OrgPickMoveDone",
-    "autoModeClassifierBillingNoticeAcknowledgedAt", "trainingConsentSettledAt"
+    "autoModeClassifierBillingNoticeAcknowledgedAt", "trainingConsentSettledAt", "managedSettingsNoticeSeenOrg",
+    "fullscreenUpsellSeenCount", "hasSeenAutoDefaultNotice", "hasSeenAutoDefaultNudge",
+    "hasUsedStash", "hasUsedRemoteControl", "hasUsedAgentsFleet", "hasOpenedAgentsView",
+    "lspRecommendationIgnoredCount", "promptSuggestionUnusedStreak", "feedbackDraftsTurnOffPromptDeclines",
+    "hasSeenTasksHint", "hasSeenAutoModeEntryWarning", "hasSeenAutoModeOutsideReadPrompt",
+    "effortCalloutV2Dismissed", "remoteDialogSeen", "hasCompletedClaudeInChromeOnboarding"
 ]'
 
 # trainingConsentSettledAt holds one "<accountUuid>/<orgUuid>" entry per account that settled
@@ -1015,7 +1020,12 @@ reset_account_state() {
             .cachedFeatureFlags, .cachedFeatureFlagsAt, .firstStartVersion,
             .autoDefaultNoticeOnAccount, .subscriptionNoticeCount, .overageCreditUpsellSeenCount,
             .hasVisitedExtraUsage, .hasVisitedPasses, .fotwUpsellFulfilled, .fable51OrgPickMoveDone,
-            .autoModeClassifierBillingNoticeAcknowledgedAt, .trainingConsentSettledAt)
+            .autoModeClassifierBillingNoticeAcknowledgedAt, .trainingConsentSettledAt, .managedSettingsNoticeSeenOrg,
+            .fullscreenUpsellSeenCount, .hasSeenAutoDefaultNotice, .hasSeenAutoDefaultNudge,
+            .hasUsedStash, .hasUsedRemoteControl, .hasUsedAgentsFleet, .hasOpenedAgentsView,
+            .lspRecommendationIgnoredCount, .promptSuggestionUnusedStreak, .feedbackDraftsTurnOffPromptDeclines,
+            .hasSeenTasksHint, .hasSeenAutoModeEntryWarning, .hasSeenAutoModeOutsideReadPrompt,
+            .effortCalloutV2Dismissed, .remoteDialogSeen, .hasCompletedClaudeInChromeOnboarding)
         | with_entries(select(.key as $k | $dropped | index($k) | not))
         # Retain reusable project MCP definitions/selections while dropping
         # account history, trust and empty records. Explicit false is a choice.

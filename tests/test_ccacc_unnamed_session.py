@@ -611,25 +611,40 @@ main use kept --no-yolo
             "rcLongTurnNudgeSeenCount rcLongTurnNudgeSeenKey seenNotifications tipsHistoryByCommand "
             "cachedFeatureFlags cachedFeatureFlagsAt firstStartVersion autoDefaultNoticeOnAccount "
             "subscriptionNoticeCount overageCreditUpsellSeenCount hasVisitedExtraUsage hasVisitedPasses "
-            "fotwUpsellFulfilled fable51OrgPickMoveDone autoModeClassifierBillingNoticeAcknowledgedAt"
+            "fotwUpsellFulfilled fable51OrgPickMoveDone autoModeClassifierBillingNoticeAcknowledgedAt "
+            "managedSettingsNoticeSeenOrg fullscreenUpsellSeenCount hasSeenAutoDefaultNotice "
+            "hasSeenAutoDefaultNudge hasUsedStash hasUsedRemoteControl hasUsedAgentsFleet hasOpenedAgentsView "
+            "lspRecommendationIgnoredCount promptSuggestionUnusedStreak feedbackDraftsTurnOffPromptDeclines "
+            "hasSeenTasksHint hasSeenAutoModeEntryWarning hasSeenAutoModeOutsideReadPrompt "
+            "effortCalloutV2Dismissed remoteDialogSeen hasCompletedClaudeInChromeOnboarding"
         ).split()
+        # Migration markers and local preferences stay shared: new and use leave them alone.
+        shared = {"migrationVersion": 15, "hasResetAutoModeOptInForDefaultOffer": True,
+                  "sonnet1m45MigrationComplete": True, "autoUpdates": False, "copyOnSelect": False}
         values = [False, 0, {}, [], "fixture-state", {"fixture": [False, 0, "fixture-org"]}]
         state = {key: values[index % len(values)] for index, key in enumerate(keys)}
         config = json.loads(self.config.read_text())
         config.update(state)
+        config.update(shared)
         self.config.write_text(json.dumps(config))
         self.run_body("main save kept --timezone UTC")
         saved = (self.accounts / "kept.json").read_bytes()
+        for key in shared:
+            self.assertNotIn(key, json.loads(saved))
         for key, value in state.items():
             self.assertEqual(json.loads(saved)[key], value)
         self.run_body("main new")
         cleaned = json.loads(self.config.read_text())
         for key in keys:
             self.assertNotIn(key, cleaned)
+        for key, value in shared.items():
+            self.assertEqual(cleaned[key], value)
         self.assertEqual((self.accounts / "kept.json").read_bytes(), saved)
         self.run_body("main use kept")
         restored = json.loads(self.config.read_text())
         for key, value in state.items():
+            self.assertEqual(restored[key], value)
+        for key, value in shared.items():
             self.assertEqual(restored[key], value)
         self.assertEqual(restored["mcpServers"], config["mcpServers"])
         self.assertEqual(restored["settings"], config["settings"])

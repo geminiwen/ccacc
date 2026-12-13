@@ -2873,6 +2873,46 @@ export_item_path() {
     esac
 }
 
+# Account names are compared ignoring case: the macOS volume is usually case-insensitive,
+# so SYDNEY.json and sydney.json are the same file and name the same account.
+same_account_name() {
+    [ -n "$1" ] && [ -n "$2" ] && [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" \
+        = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
+}
+
+# Print the spelling saved account $1 has on disk (its <name>.json), whatever case was typed.
+saved_account_spelling() {
+    local file name pass
+    for pass in exact case; do
+        for file in "$ACCOUNTS_DIR"/*.json; do
+            [ -e "$file" ] || continue
+            name=${file##*/}; name=${name%.json}
+            if [ "$name" = "$1" ] || { [ "$pass" = case ] && same_account_name "$name" "$1"; }; then
+                printf '%s\n' "$name"; return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Print the on-disk spelling of the existing profile that name $1 clashes with (any of the
+# traces profile_exists checks), or $1 itself when none is found.
+existing_profile_spelling() {
+    local path name pass
+    for pass in exact case; do
+        for path in "$ACCOUNTS_DIR"/*.json "$ACCOUNTS_DIR"/*.credentials "$ACCOUNTS_DIR"/*.credentials.enc \
+            "$TIMEZONES_DIR"/* "$ACCOUNTS_DIR"/*/; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            path=${path%/}; name=${path##*/}
+            name=${name%.json}; name=${name%.credentials.enc}; name=${name%.credentials}
+            if [ "$name" = "$1" ] || { [ "$pass" = case ] && same_account_name "$name" "$1"; }; then
+                printf '%s\n' "$name"; return 0
+            fi
+        done
+    done
+    printf '%s\n' "$1"
+}
+
 # Byte count as a short human-readable size.
 human_size() {
     awk -v bytes="$1" 'BEGIN { split("B KB MB GB TB", unit); i = 1
@@ -2886,7 +2926,7 @@ human_size() {
 export_command() (
     local output='' with_history=false name active='' status picked directory staging='' temporary=''
     local item source target entry label path size count skipped accounts_json='[]' listed=' '
-    local -a names summaries
+    local -a names summaries picked
     names=() summaries=()
     umask 077
     while [ "$#" -gt 0 ]; do
@@ -2910,17 +2950,21 @@ export_command() (
     trap 'exit 130' INT
     if [ "${#names[@]}" -eq 0 ]; then
         status=0
-        picked=$(pick_saved_account --multiple) || status=$?
+        entry=$(pick_saved_account --multiple) || status=$?
         [ "$status" -eq 0 ] || return "$status"
         while IFS= read -r name; do
             if [ -n "$name" ]; then names+=("$name"); fi
-        done <<< "$picked"
+        done <<< "$entry"
     fi
-    for name in "${names[@]}"; do
-        if ! valid_saved_account "$name"; then
+    # Use each account's on-disk spelling everywhere (active check, archive, manifest):
+    # 'export SYDNEY' must export sydney exactly as 'export sydney' would.
+    picked=("${names[@]}") names=() listed=' '
+    for name in "${picked[@]}"; do
+        if ! target=$(saved_account_spelling "$name") || ! valid_saved_account "$target"; then
             echo "Error: Account '$name' not found or invalid; nothing exported" >&2
             return 1
         fi
+        case "$listed" in *" $target "*) ;; *) names+=("$target"); listed="$listed$target " ;; esac
     done
     # The archive goes next to its final name, so the rename at the end never crosses volumes.
     if [ -z "$output" ]; then
@@ -2941,20 +2985,21 @@ export_command() (
         return 1
     fi
     migrate_encrypted_backups || return 1
-    active=$(active_account)
-    case " ${names[*]} " in
-        *" $active "*)
-            if [ -n "$active" ]; then
-                # The newest login and config, as 'use' saves them when switching away.
-                check_ready >&2 || return 1
-                prefetch_weekly_reset
-                if ! write_account_backup "$active"; then
-                    echo "Error: Could not refresh the backup of active account '$active'; nothing exported" >&2
-                    return 1
-                fi
-                record_weekly_reset "$active"
-            fi ;;
-    esac
+    # .active may hold another spelling of the same account; take the exported one.
+    entry=$(active_account) active=''
+    for name in "${names[@]}"; do
+        if same_account_name "$name" "$entry"; then active=$name; fi
+    done
+    if [ -n "$active" ]; then
+        # The newest login and config, as 'use' saves them when switching away.
+        check_ready >&2 || return 1
+        prefetch_weekly_reset
+        if ! write_account_backup "$active"; then
+            echo "Error: Could not refresh the backup of active account '$active'; nothing exported" >&2
+            return 1
+        fi
+        record_weekly_reset "$active"
+    fi
     staging=$(mktemp -d "$ACCOUNTS_DIR/.export.XXXXXXXX") || return 1
     trap 'rm -rf -- "$staging"; [ -z "$temporary" ] || rm -f -- "$temporary"' EXIT
     for name in "${names[@]}"; do
@@ -3213,7 +3258,7 @@ import_command() (
     if ! jq -e '(.accounts | type == "array" and length > 0)
         and all(.accounts[]; type == "object" and (.name | type == "string")
             and (.name | test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) and (.history | type == "boolean"))
-        and ([.accounts[].name] | length == (unique | length))' "$data/manifest.json" >/dev/null 2>&1; then
+        and ([.accounts[].name | ascii_downcase] | length == (unique | length))' "$data/manifest.json" >/dev/null 2>&1; then
         echo "Error: $archive has an invalid account list; nothing imported" >&2
         return 1
     fi
@@ -3251,25 +3296,29 @@ import_command() (
     if [ -t 0 ] && [ -t 2 ]; then interactive=true; fi
     for ((index=0; index<${#names[@]}; index++)); do
         target=${names[index]}
+        # Mappings are keyed by the archive's own names and never applied to each other's result.
         for ((rename=0; rename<${#renames_from[@]}; rename++)); do
-            if [ "${renames_from[rename]}" = "$target" ]; then target=${renames_to[rename]}; fi
+            if [ "${renames_from[rename]}" = "${names[index]}" ]; then target=${renames_to[rename]}; break; fi
         done
         actions[index]=import
         while :; do
             clash=''
             # An earlier account of this import already took the name.
             for taken in "${targets[@]}"; do
-                if [ "$taken" = "$target" ]; then clash=pending; fi
+                if same_account_name "$taken" "$target"; then clash=pending; fi
             done
             if [ -z "$clash" ] && profile_exists "$target"; then clash=existing; fi
             [ -n "$clash" ] || break
-            if [ "$interactive" = false ]; then
+            if [ "$interactive" = false ] && [ "$clash" = pending ]; then
+                echo "Error: Another account in this archive is already imported as '$target'; pass a different --rename for ${names[index]}; nothing imported" >&2
+                return 1
+            elif [ "$interactive" = false ]; then
                 echo "Error: Account '$target' already exists here; pass --rename ${names[index]}=<new name>, or run '$SCRIPT_NAME import' in a terminal to choose; nothing imported" >&2
                 return 1
             fi
             if [ "$clash" = pending ]; then
                 printf "Another account in this archive is imported as '%s'. [r]ename or [s]kip? " "$target" >&2
-            elif [ "$target" = "$active" ]; then
+            elif same_account_name "$target" "$active"; then
                 printf "Account '%s' already exists here and is active (it cannot be overwritten). [r]ename or [s]kip? " "$target" >&2
             else
                 printf "Account '%s' already exists here. [r]ename, [s]kip or [o]verwrite? " "$target" >&2
@@ -3284,9 +3333,11 @@ import_command() (
                 o|O|overwrite)
                     if [ "$clash" = pending ]; then
                         echo "Choose rename or skip." >&2
-                    elif [ "$target" = "$active" ]; then
+                    elif same_account_name "$target" "$active"; then
                         echo "Overwriting the active account is refused; rename or skip it." >&2
                     else
+                        # Write under the existing profile's spelling, so its files keep one name.
+                        target=$(existing_profile_spelling "$target")
                         actions[index]=overwrite; break
                     fi ;;
                 *) echo "Answer r, s or o." >&2 ;;
@@ -3315,8 +3366,6 @@ import_command() (
         line="login"
         [ -f "$data/accounts/$name/credentials" ] || line="no login (logged out)"
         if [ -d "$data/accounts/$name/history" ]; then line="$line, history"; else line="$line, no history"; fi
-        known=yes
-        [ -f "$data/accounts/$name/timezone" ] || known=''
         status=0
         import_write_account "$data/accounts/$name" "$target" || status=$?
         if [ "$status" -ne 0 ]; then
@@ -3327,7 +3376,10 @@ import_command() (
         if [ "${actions[index]}" = overwrite ]; then line="Overwrote $target ($line)"
         elif [ "$name" != "$target" ]; then line="Imported $name as $target ($line)"
         else line="Imported $target ($line)"; fi
-        [ -n "$known" ] || line="$line; no saved timezone, so 'use' will refuse it"
+        # An overwrite keeps the existing timezone when the archive has none.
+        if ! read_timezone_file "$TIMEZONES_DIR/$target" >/dev/null 2>&1; then
+            line="$line; no saved timezone, so 'use' will refuse it"
+        fi
         done_lines+=("$(ok "$line")")
     done
     for line in "${done_lines[@]}"; do printf '%s\n' "$line"; done

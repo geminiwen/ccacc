@@ -30,6 +30,16 @@ SECURITY_WITH_LOGIN = ('#!/bin/bash\nif [ "$1" = find-generic-password ]; then\n
                        'printf "%s\\n" "$0" >> "$FORBIDDEN"\nexit 98\n')
 
 
+def case_insensitive(folder):
+    """True when the fixture volume treats SYDNEY.json and sydney.json as one file (macOS default)."""
+    probe = folder / ".case-probe"
+    probe.write_text("x")
+    try:
+        return (folder / ".CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
 def archive_members(path):
     with tarfile.open(path, "r:gz") as archive:
         return {member.name: member for member in archive.getmembers()}
@@ -167,6 +177,21 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(self.fx.snapshot(), before)
 
     def test_active_account_is_refreshed_from_keychain_and_live_history(self):
+        self.check_active_refresh("sydney")
+
+    def test_case_variant_of_active_account_is_still_refreshed(self):
+        if not case_insensitive(self.fx.accounts):
+            self.skipTest("needs a case-insensitive volume")
+        # Typed in another case: resolved to the saved spelling, refreshed, live history.
+        self.check_active_refresh("SYDNEY")
+
+    def test_active_marker_in_another_case_is_still_refreshed(self):
+        if not case_insensitive(self.fx.accounts):
+            self.skipTest("needs a case-insensitive volume")
+        (self.fx.accounts / ".active").write_text("SYDNEY\n")
+        self.check_active_refresh("sydney", marker="SYDNEY\n")
+
+    def check_active_refresh(self, typed, marker="sydney\n"):
         self.fx.case.executable("security", SECURITY_WITH_LOGIN)
         claude_json = self.fx.home / ".claude.json"
         claude_json.write_text(json.dumps({
@@ -180,7 +205,10 @@ class ExportTests(unittest.TestCase):
         # A stale stash of the active account is not what gets exported.
         (self.fx.accounts / "sydney").mkdir()
         (self.fx.accounts / "sydney" / "history.jsonl").write_text("stale\n")
-        self.fx.run("export", "sydney", "--with-history", "-o", str(self.out))
+        self.fx.run("export", typed, "--with-history", "-o", str(self.out))
+        self.assertEqual(json.loads(archive_text(self.out, "manifest.json"))["accounts"],
+                         [{"name": "sydney", "history": True}])
+        self.assertEqual(sorted(p.name for p in self.fx.accounts.glob("*.json")), ["sydney.json", "tokyo.json"])
         # Backup refreshed with only the Claude login and account-bound keys.
         self.assertEqual(json.loads((self.fx.accounts / "sydney.credentials").read_text()), LOGIN)
         self.assertEqual((self.fx.accounts / "sydney.credentials").stat().st_mode & 0o777, 0o600)
@@ -190,7 +218,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(claude_json.read_bytes(), config_before)
         self.assertEqual((live / "history.jsonl").read_text(), "live history\n")
         self.assertEqual((live / "projects" / "p" / "live.jsonl").read_text(), "live session\n")
-        self.assertEqual((self.fx.accounts / ".active").read_text(), "sydney\n")
+        self.assertEqual((self.fx.accounts / ".active").read_text(), marker)
         self.assertEqual(json.loads(archive_text(self.out, "accounts/sydney/credentials")), LOGIN)
         self.assertEqual(archive_text(self.out, "accounts/sydney/history/history.jsonl"), "live history\n")
         self.assertEqual(archive_text(self.out, "accounts/sydney/history/projects/p/live.jsonl"),
@@ -260,12 +288,41 @@ class ImportTests(unittest.TestCase):
 
     def test_noninteractive_clash_writes_nothing(self):
         before = self.fx.snapshot()
-        for args in ((str(self.archive),), (str(self.archive), "--rename", "tokyo=sydney"),
-                     (str(self.archive), "--rename", "tokyo=osaka")):
+        for args, message in (((str(self.archive),), "Account 'tokyo' already exists here"),
+                              ((str(self.archive), "--rename", "tokyo=sydney"), "'sydney' already exists here"),
+                              ((str(self.archive), "--rename", "tokyo=osaka"),
+                               "already imported as 'osaka'")):
             with self.subTest(args=args):
                 result = self.fx.run("import", *args, success=False)
-                self.assertIn("already exists here", result.stderr)
+                self.assertIn(message, result.stderr)
                 self.assertEqual(self.fx.snapshot(), before)
+
+    def test_renames_apply_once_to_the_archive_names(self):
+        self.fresh_home()
+        result = self.fx.run("import", str(self.archive), "--rename", "tokyo=osaka", "--rename", "osaka=kyoto")
+        self.assert_same_account("tokyo", "osaka")
+        self.assert_same_account("osaka", "kyoto", history=False)
+        self.assertFalse((self.fx.accounts / "tokyo.json").exists())
+        self.assertIn("Imported tokyo as osaka", result.stdout)
+        self.assertIn("Imported osaka as kyoto", result.stdout)
+
+    def test_targets_differing_only_in_case_clash(self):
+        if not case_insensitive(self.fx.accounts):
+            self.skipTest("needs a case-insensitive volume")
+        before = self.fx.snapshot()
+        result = self.fx.run("import", str(self.archive), "--rename", "tokyo=Work", "--rename", "osaka=work",
+                             success=False)
+        self.assertIn("Another account in this archive is already imported as 'work'", result.stderr)
+        self.assertEqual(self.fx.snapshot(), before)
+        self.assertEqual(self.fx.leftovers(), [])
+
+    def test_missing_timezone_is_reported_on_a_fresh_import(self):
+        (self.source.accounts / ".timezones" / "osaka").unlink()
+        archive = self.source.root / "nozone.acc"
+        self.source.run("export", "osaka", "-o", str(archive))
+        result = self.fx.run("import", str(archive))
+        self.assertIn("Imported osaka (login, no history); no saved timezone, so 'use' will refuse it",
+                      result.stdout)
 
     def test_option_refusals_write_nothing(self):
         before = self.fx.snapshot()
@@ -374,6 +431,9 @@ class MaliciousArchiveTests(unittest.TestCase):
              "invalid account list"),
             (dict(manifest={"format": "ccacc-export", "version": 1,
                             "accounts": [{"name": "evil", "history": True}] * 2}), "invalid account list"),
+            (dict(manifest={"format": "ccacc-export", "version": 1,
+                            "accounts": [{"name": "evil", "history": True},
+                                         {"name": "EVIL", "history": True}]}), "invalid account list"),
             (dict(manifest={"format": "ccacc-export", "version": 1,
                             "accounts": [{"name": "other", "history": True}]}), "does not list"),
             (dict(files={"account.json": "[]"}), "not a JSON object"),
@@ -503,6 +563,45 @@ class PtyTests(unittest.TestCase):
         self.assertEqual((self.fx.accounts / "tokyo" / "history.jsonl").read_text(), "tokyo history\n")
         self.assertTrue((self.fx.accounts / "perth.json").exists())
         self.assertEqual((self.fx.accounts / ".active").read_text(), "sydney\n")
+        self.assertEqual(self.fx.leftovers(), [])
+
+
+    def test_case_variant_of_active_cannot_be_overwritten(self):
+        if not case_insensitive(self.fx.accounts):
+            self.skipTest("needs a case-insensitive volume")
+        archive = self.make_archive("east")
+        before = self.fx.snapshot()
+        status, screen = self.run_pty(["import", str(archive), "--rename", "east=SYDNEY"], [
+            (b"[r]ename or [s]kip? ", b"o\r"), (b"[r]ename or [s]kip? ", b"s\r")])
+        self.assertEqual(status, 0, screen)
+        self.assertIn("Overwriting the active account is refused", screen)
+        self.assertIn("Skipped east", screen)
+        self.assertEqual(self.fx.snapshot(), before)
+
+    def test_overwrite_in_another_case_keeps_the_saved_spelling_and_timezone(self):
+        if not case_insensitive(self.fx.accounts):
+            self.skipTest("needs a case-insensitive volume")
+        archive = self.make_archive("east")
+        # The archive has no timezone; tokyo's own (Asia/Tokyo) must stay and count.
+        data = self.fx.root / "nozone"
+        data.mkdir()
+        with tarfile.open(archive) as source:
+            source.extractall(data, filter="data")
+        (data / "accounts" / "east" / "timezone").unlink()
+        archive = self.fx.root / "nozone.acc"
+        with tarfile.open(archive, "w:gz") as target:
+            target.add(data / "manifest.json", "manifest.json")
+            target.add(data / "accounts", "accounts")
+        status, screen = self.run_pty(["import", str(archive), "--rename", "east=TOKYO"], [
+            (b"[o]verwrite? ", b"o\r")])
+        self.assertEqual(status, 0, screen)
+        self.assertIn("Overwrote tokyo", screen)
+        self.assertNotIn("no saved timezone", screen)
+        self.assertEqual(self.fx.run("timezone", "tokyo").stdout, "Asia/Tokyo\n")
+        names = sorted(os.listdir(self.fx.accounts))
+        self.assertIn("tokyo.json", names)
+        self.assertNotIn("TOKYO.json", names)
+        self.assertEqual(json.loads((self.fx.accounts / "tokyo.json").read_text())["userID"], "east-id")
         self.assertEqual(self.fx.leftovers(), [])
 
 

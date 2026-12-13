@@ -77,7 +77,31 @@ ACCOUNT_KEYS='[
     "skillUsage", "toolUsage", "pluginUsage", "agentLastUsed", "feedbackSurveyState",
     "tipsHistory", "tipLifetimeShownCounts",
     "firstStartTime", "lastShownEmergencyTip", "companion", "lastOnboardingVersion", "lastReleaseNotesSeen",
-    "projects", "githubRepoPaths", "replBridgePlaceholders"
+    "projects", "githubRepoPaths", "replBridgePlaceholders",
+    "cachedFeatureFlags", "cachedFeatureFlagsAt", "firstStartVersion",
+    "autoDefaultNoticeOnAccount", "subscriptionNoticeCount", "overageCreditUpsellSeenCount",
+    "hasVisitedExtraUsage", "hasVisitedPasses", "fotwUpsellFulfilled", "fable51OrgPickMoveDone",
+    "autoModeClassifierBillingNoticeAcknowledgedAt", "trainingConsentSettledAt"
+]'
+
+# trainingConsentSettledAt holds one "<accountUuid>/<orgUuid>" entry per account that settled
+# the training-data consent. Keep only the logged-in account's entries, so a backup or the live
+# config never carries another account's IDs.
+OWN_CONSENT_JQ='def own_consent:
+    (.oauthAccount.accountUuid? // null) as $account
+    | if has("trainingConsentSettledAt") | not then .
+      elif ($account | type) == "string" and (.trainingConsentSettledAt | type) == "object" then
+          .trainingConsentSettledAt |= with_entries(select(.key | startswith($account + "/")))
+      else del(.trainingConsentSettledAt) end;'
+
+# Keys of ~/.claude.json where Claude Code keeps one entry per account or organization it has
+# seen (emails, account and org UUIDs), linking the accounts to each other. They are never
+# backed up: save, use and new delete them from ~/.claude.json, and Claude Code adds back only
+# the account that is logged in.
+DROPPED_KEYS='[
+    "knownAccounts", "metricsStatusCacheByPrincipal",
+    "privacyCheckupCache", "privacyCheckupShown", "passesLastSeenByOrg",
+    "lowerAutoWindowAskedOf", "lowerAutoWindowToldTo", "lowerAutoWindowAnsweredBy"
 ]'
 
 # Files and folders cccleaner wipes; they are moved in and out with the account (<backup name>|<path>)
@@ -927,8 +951,8 @@ set_account_state() {
     local temp_config
     temp_config=$(mktemp) || return 1
 
-    if ! jq --argjson keys "$ACCOUNT_KEYS" --argjson state "$state" \
-        'with_entries(select(.key as $k | $keys | index($k) | not))
+    if ! jq --argjson keys "$ACCOUNT_KEYS" --argjson dropped "$DROPPED_KEYS" --argjson state "$state" \
+        'with_entries(select(.key as $k | ($keys + $dropped) | index($k) | not))
          + ($state | with_entries(select(.value != null)))' \
         "$CLAUDE_JSON" > "$temp_config"; then
         rm -f "$temp_config"
@@ -942,13 +966,28 @@ set_account_state() {
     rm -f "$temp_config"
 }
 
+# Function to delete the DROPPED_KEYS and other accounts' training consent from ~/.claude.json
+drop_cross_account_keys() {
+    local temp_config filter
+    filter='(with_entries(select(.key as $k | $dropped | index($k) | not)) | own_consent)'
+    jq -e --argjson dropped "$DROPPED_KEYS" "$OWN_CONSENT_JQ $filter != ." "$CLAUDE_JSON" > /dev/null 2>&1 || return 0
+    temp_config=$(mktemp) || return 1
+
+    if ! jq --argjson dropped "$DROPPED_KEYS" "$OWN_CONSENT_JQ $filter" \
+        "$CLAUDE_JSON" > "$temp_config" || ! cp "$temp_config" "$CLAUDE_JSON"; then
+        rm -f "$temp_config"
+        return 1
+    fi
+    rm -f "$temp_config"
+}
+
 # Function to reset the account-bound keys like a fresh install (the same resets cccleaner does), with new IDs
 reset_account_state() {
     local temp_config
     temp_config=$(mktemp) || return 1
     local now=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 
-    if ! jq --argjson ids "$(new_identity)" --arg now "$now" '
+    if ! jq --argjson ids "$(new_identity)" --argjson dropped "$DROPPED_KEYS" --arg now "$now" '
         def zero_leaves:
             if type == "object" then with_entries(.value |= zero_leaves)
             elif type == "array" then map(zero_leaves)
@@ -972,7 +1011,12 @@ reset_account_state() {
             .cachedArtifactRoster, .cachedUsageUtilization,
             .additionalModelOptionsCache, .overageCreditGrantCache,
             .firstStartTime, .lastShownEmergencyTip, .companion, .lastOnboardingVersion, .lastReleaseNotesSeen,
-            .githubRepoPaths, .replBridgePlaceholders)
+            .githubRepoPaths, .replBridgePlaceholders,
+            .cachedFeatureFlags, .cachedFeatureFlagsAt, .firstStartVersion,
+            .autoDefaultNoticeOnAccount, .subscriptionNoticeCount, .overageCreditUpsellSeenCount,
+            .hasVisitedExtraUsage, .hasVisitedPasses, .fotwUpsellFulfilled, .fable51OrgPickMoveDone,
+            .autoModeClassifierBillingNoticeAcknowledgedAt, .trainingConsentSettledAt)
+        | with_entries(select(.key as $k | $dropped | index($k) | not))
         # Retain reusable project MCP definitions/selections while dropping
         # account history, trust and empty records. Explicit false is a choice.
         | .projects = ((.projects // {}) | with_entries(
@@ -1057,7 +1101,7 @@ save_account() {
     fi
 
     local temp_account=$(mktemp)
-    if ! jq --argjson keys "$ACCOUNT_KEYS" 'with_entries(select(.key as $k | $keys | index($k)))' \
+    if ! jq --argjson keys "$ACCOUNT_KEYS" "$OWN_CONSENT_JQ"' own_consent | with_entries(select(.key as $k | $keys | index($k)))' \
         "$CLAUDE_JSON" > "$temp_account" \
         || ! write_backup "$name" credentials "$credentials"; then
         rm -f "$temp_account"
@@ -1066,6 +1110,7 @@ save_account() {
     fi
 
     mv "$temp_account" "$ACCOUNTS_DIR/${name}.json" || return 1
+    drop_cross_account_keys || return 1
     record_weekly_reset "$name"
 }
 

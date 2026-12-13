@@ -294,6 +294,16 @@ remote/policy cache files, plugin directory/catalog caches and recognized
 timestamped cleaner recovery copies. Those extra runtime paths are not part of
 the account archive.
 
+Some `~/.claude.json` keys hold one entry per account or organization Claude Code
+has seen on this computer, linking the accounts to each other: `knownAccounts`
+(every logged-in email), `metricsStatusCacheByPrincipal`, `privacyCheckupCache`,
+`privacyCheckupShown`, `passesLastSeenByOrg` and the `lowerAutoWindow*` lists.
+These are never backed up: `save`, a switching `use` and `new` delete them, and
+Claude Code records only the account that is logged in afterwards. Choosing the
+already-active profile leaves them alone. `trainingConsentSettledAt` is backed up
+with the account, but only the logged-in account's own entries are kept, in the
+backup and in `~/.claude.json`.
+
 MCP OAuth stays shared: new login backups hold only `claudeAiOauth`, and unrelated
 credential fields are never restored from them. A backup written by an older ccacc
 that still carries `mcpOAuth` writes those entries back on restore, replacing live

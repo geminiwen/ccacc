@@ -608,7 +608,10 @@ main use kept --no-yolo
             "githubWebConnectionStatusCache groveChoiceSeenAt hasAvailableSubscription "
             "hasRemoteEnvironment mcpNeedsAuthNoticed modelAccessCache orgModelDefaultCache "
             "penguinModeOrgEnabled promoStartupSeenCount promoStartupStatusCache "
-            "rcLongTurnNudgeSeenCount rcLongTurnNudgeSeenKey seenNotifications tipsHistoryByCommand"
+            "rcLongTurnNudgeSeenCount rcLongTurnNudgeSeenKey seenNotifications tipsHistoryByCommand "
+            "cachedFeatureFlags cachedFeatureFlagsAt firstStartVersion autoDefaultNoticeOnAccount "
+            "subscriptionNoticeCount overageCreditUpsellSeenCount hasVisitedExtraUsage hasVisitedPasses "
+            "fotwUpsellFulfilled fable51OrgPickMoveDone autoModeClassifierBillingNoticeAcknowledgedAt"
         ).split()
         values = [False, 0, {}, [], "fixture-state", {"fixture": [False, 0, "fixture-org"]}]
         state = {key: values[index % len(values)] for index, key in enumerate(keys)}
@@ -631,6 +634,81 @@ main use kept --no-yolo
         self.assertEqual(restored["mcpServers"], config["mcpServers"])
         self.assertEqual(restored["settings"], config["settings"])
         self.assertEqual(json.loads(self.credentials.read_text())["mcpOAuth"], self.shared["mcpOAuth"])
+
+    def test_save_use_and_new_drop_cross_account_records(self):
+        self.saved_active()
+        dropped = {
+            "knownAccounts": {"other-account": {"emailAddress": "other@example.invalid", "organizations": ["org"]}},
+            "metricsStatusCacheByPrincipal": {"acct:other-account/org": {"enabled": True}},
+            "privacyCheckupCache": {"other-account": {"orgUuid": "org"}},
+            "privacyCheckupShown": {"other-account": 1},
+            "passesLastSeenByOrg": {"org": 3},
+            "lowerAutoWindowAskedOf": ["other-account"],
+            "lowerAutoWindowToldTo": ["other-account"],
+            "lowerAutoWindowAnsweredBy": ["other-account"],
+        }
+
+        def add_dropped():
+            config = json.loads(self.config.read_text())
+            config.update(dropped)
+            self.config.write_text(json.dumps(config))
+            return config
+
+        def assert_dropped(config):
+            live = json.loads(self.config.read_text())
+            for key in dropped:
+                self.assertNotIn(key, live)
+            self.assertEqual(live["mcpServers"], config["mcpServers"])
+            self.assertEqual(live["settings"], config["settings"])
+
+        config = add_dropped()
+        self.run_body("main save kept --timezone UTC")
+        saved = json.loads((self.accounts / "kept.json").read_text())
+        for key in dropped:
+            self.assertNotIn(key, saved)
+        assert_dropped(config)
+
+        config = add_dropped()
+        self.run_body("main new")
+        assert_dropped(config)
+        self.assertNotIn("knownAccounts", (self.accounts / "kept.json").read_text())
+
+        self.login("other@example.invalid")
+        self.run_body("main save other --timezone UTC")
+        config = add_dropped()
+        self.run_body("main use kept --no-yolo")
+        assert_dropped(config)
+        self.assertEqual(json.loads(self.config.read_text())["oauthAccount"]["emailAddress"],
+                         "fixture@example.invalid")
+        self.assertNotIn("knownAccounts", (self.accounts / "other.json").read_text())
+
+    def test_training_consent_is_backed_up_with_only_the_accounts_own_entries(self):
+        self.saved_active()
+        config = json.loads(self.config.read_text())
+        config["oauthAccount"]["accountUuid"] = "kept-account"
+        config["trainingConsentSettledAt"] = {"kept-account/org-a": 1, "kept-account/org-b": 2,
+                                              "other-account/org-a": 3}
+        self.config.write_text(json.dumps(config))
+        own = {"kept-account/org-a": 1, "kept-account/org-b": 2}
+
+        self.run_body("main save kept --timezone UTC")
+        self.assertEqual(json.loads((self.accounts / "kept.json").read_text())["trainingConsentSettledAt"], own)
+        self.assertEqual(json.loads(self.config.read_text())["trainingConsentSettledAt"], own)
+
+        self.run_body("main new")
+        self.assertNotIn("trainingConsentSettledAt", json.loads(self.config.read_text()))
+
+        self.login("other@example.invalid")
+        config = json.loads(self.config.read_text())
+        config["oauthAccount"]["accountUuid"] = "other-account"
+        config["trainingConsentSettledAt"] = {"other-account/org-a": 3, "kept-account/org-a": 1}
+        self.config.write_text(json.dumps(config))
+        self.run_body("main save other --timezone UTC")
+        self.assertEqual(json.loads((self.accounts / "other.json").read_text())["trainingConsentSettledAt"],
+                         {"other-account/org-a": 3})
+
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual(json.loads(self.config.read_text())["trainingConsentSettledAt"], own)
 
     def test_new_resets_onboarding_and_use_restores_saved_state(self):
         self.saved_active()

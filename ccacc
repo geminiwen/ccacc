@@ -518,8 +518,8 @@ launch_mode_command() {
 # An explicit first-setup choice only; never infer a zone from the environment,
 # host settings, account name or alias. stdout contains only the validated zone.
 choose_timezone() {
-    local name="$1" optional="${2:-}" choice zone index
-    local zones=(UTC Asia/Shanghai Asia/Tokyo Australia/Sydney Europe/London America/New_York America/Los_Angeles)
+    local name="$1" optional="${2:-}" choice zone index custom
+    local zones=(UTC Asia/Shanghai Asia/Tokyo Asia/Jakarta Australia/Sydney Europe/London America/New_York America/Los_Angeles)
     if [ "$optional" = optional ]; then
         printf "Timezone setup for '%s' (optional; blank/EOF = default, TZ unset):\n" "$name" >&2
     else
@@ -528,9 +528,10 @@ choose_timezone() {
     for ((index = 0; index < ${#zones[@]}; index++)); do
         printf '  %s) %s\n' "$((index + 1))" "${zones[$index]}" >&2
     done
-    printf '  8) Custom IANA timezone\n' >&2
+    custom=$((${#zones[@]} + 1))
+    printf '  %s) Custom IANA timezone\n' "$custom" >&2
     if [ "$optional" = optional ]; then printf '  q) Cancel cleanup\n' >&2; fi
-    printf 'Choose timezone (1-8): ' >&2
+    printf 'Choose timezone (1-%s): ' "$custom" >&2
     if ! IFS= read -r choice; then
         [ "$optional" != optional ] || return 0
         echo "Error: Timezone required; use --timezone <ZONE>" >&2
@@ -540,18 +541,21 @@ choose_timezone() {
         '') [ "$optional" != optional ] || return 0
             echo "Error: Timezone required; use --timezone <ZONE>" >&2; return 1 ;;
         q|Q) echo "Timezone selection cancelled" >&2; return 1 ;;
-        [1-7]) zone="${zones[$((choice - 1))]}" ;;
-        8)
-            printf 'IANA timezone (e.g. Europe/Paris): ' >&2
-            if ! IFS= read -r zone; then
-                [ "$optional" != optional ] || return 0
-                echo "Error: Timezone required; use --timezone <ZONE>" >&2
-                return 1
-            fi
-            if [ -z "$zone" ] && [ "$optional" = optional ]; then return 0; fi
-            ;;
-        *) echo "Error: Invalid timezone choice; select a number from 1 to 8" >&2; return 1 ;;
+        *[!0-9]*|0*) echo "Error: Invalid timezone choice; select a number from 1 to $custom" >&2; return 1 ;;
     esac
+    if [ "$choice" -lt "$custom" ]; then
+        zone="${zones[$((choice - 1))]}"
+    elif [ "$choice" -eq "$custom" ]; then
+        printf 'IANA timezone (e.g. Europe/Paris): ' >&2
+        if ! IFS= read -r zone; then
+            [ "$optional" != optional ] || return 0
+            echo "Error: Timezone required; use --timezone <ZONE>" >&2
+            return 1
+        fi
+        if [ -z "$zone" ] && [ "$optional" = optional ]; then return 0; fi
+    else
+        echo "Error: Invalid timezone choice; select a number from 1 to $custom" >&2; return 1
+    fi
     valid_timezone "$zone" || { echo "Error: Invalid timezone" >&2; return 1; }
     printf '%s\n' "$zone"
 }

@@ -915,7 +915,7 @@ main new
         remnants.mkdir()
         (remnants / "unowned.txt").write_text("retain this unowned history")
         self.pending.write_text("Europe/Paris\n")
-        result = self.run_body("main new", stdin="8\nEurope/Paris\n")
+        result = self.run_body("main new", stdin="9\nEurope/Paris\n")
         self.assertIn("Choose timezone", result.stderr)
         self.assertEqual(self.fixture.cli("timezone").stdout, "Europe/Paris\n")
         self.assertFalse(self.pending.exists())
@@ -940,7 +940,7 @@ main new
         self.assertIn("Cleaned current account", result.stdout)
         self.assertFalse((self.home / ".ccacc-shell/hook.sh").exists())
         self.assertFalse(self.pending.exists())
-        self.run_body("new_command", stdin="8\nEurope/Paris\n")
+        self.run_body("new_command", stdin="9\nEurope/Paris\n")
         self.assertEqual(self.fixture.cli("timezone").stdout, "Europe/Paris\n")
         self.assertFalse((self.home / ".ccacc-shell/hook.sh").exists())
 
@@ -983,10 +983,10 @@ main new
 
     def test_new_preset_custom_default_and_eof_reset_selection(self):
         self.saved_active()
-        for answer, expected in (("3\n", "Asia/Tokyo"), ("8\nEurope/Paris\n", "Europe/Paris"),
+        for answer, expected in (("3\n", "Asia/Tokyo"), ("9\nEurope/Paris\n", "Europe/Paris"),
                                  ("\n", None), ("1\n", "UTC"), ("", None),
-                                 ("2\n", "Asia/Shanghai"), ("8\n\n", None),
-                                 ("3\n", "Asia/Tokyo"), ("8\n", None)):
+                                 ("2\n", "Asia/Shanghai"), ("9\n\n", None),
+                                 ("3\n", "Asia/Tokyo"), ("9\n", None)):
             with self.subTest(answer=answer):
                 self.run_body("main new", stdin=answer)
                 self.assertFalse(self.active.exists())
@@ -1011,7 +1011,7 @@ main new
     def test_invalid_and_cancelled_timezone_precede_all_account_mutations(self):
         self.saved_active()
         before = self.snapshot()
-        for answer in ("q\n", "Q\n", "9\n", "UTC\n", "8\nInvalid/Zone\n", "\x1b\n", "8\n../UTC\n"):
+        for answer in ("q\n", "Q\n", "10\n", "UTC\n", "9\nInvalid/Zone\n", "\x1b\n", "9\n../UTC\n"):
             with self.subTest(answer=answer):
                 self.run_body("main new", success=False, stdin=answer)
                 self.assertEqual(self.snapshot(), before)
@@ -1025,7 +1025,7 @@ main new
                 self.fixture.startup(shell)
                 self.fixture.cli("configure-shell")
                 hook = self.hook_snapshot()
-                for answer, expected in (("3\n", "Asia/Tokyo"), ("8\nEurope/Paris\n", "Europe/Paris"), ("\n", None)):
+                for answer, expected in (("3\n", "Asia/Tokyo"), ("9\nEurope/Paris\n", "Europe/Paris"), ("\n", None)):
                     self.run_body("main new; require_shell_hook", stdin=answer)
                     source = shlex.quote(str(self.home / ".ccacc-shell/hook.sh"))
                     parent = self.home / "parent-env.json"
@@ -1064,7 +1064,7 @@ main new
         self.assertFalse(self.selection.exists())
 
     def test_selected_unnamed_login_then_first_save_requires_its_own_picker(self):
-        self.run_body("main new", stdin="8\nEurope/Paris\n")
+        self.run_body("main new", stdin="9\nEurope/Paris\n")
         source = shlex.quote(str(self.home / ".ccacc-shell/hook.sh"))
         self.fixture.interactive("bash", f". {source}\nclaude /login\n", startup=False)
         launch = self.fixture.records(self.fixture.launches)[-1]

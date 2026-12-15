@@ -512,11 +512,38 @@ class PtyTests(unittest.TestCase):
         # Return with nothing chosen stays; Space chooses sydney (active, first row), j moves.
         status, screen = self.run_pty(["export", "-o", str(out)], [
             (footer, b"\r"), (b"choose at least one", b" "), (b"Chosen: 1", b"j "),
-            (b"Chosen: 2", b"\r")])
+            (b"Chosen: 2", b"\r"), (b"from this Mac? (y/N) ", b"\r")])
         self.assertEqual(status, 0, screen)
         self.assertIn("[x] sydney", re.sub(r"\x1b\[[0-9;]*m", "", screen))
+        self.assertIn("Kept the accounts on this Mac", screen)
         manifest = json.loads(archive_text(out, "manifest.json"))
         self.assertEqual([a["name"] for a in manifest["accounts"]], ["sydney", "tokyo"])
+        self.assertTrue((self.fx.accounts / "sydney.json").exists())
+        self.assertTrue((self.fx.accounts / "tokyo.json").exists())
+
+    def test_export_then_remove_exported_accounts(self):
+        out = self.fx.root / "moved.acc"
+        status, screen = self.run_pty(["export", "tokyo", "-o", str(out)], [
+            (b"Remove tokyo from this Mac? (y/N) ", b"y\r")])
+        self.assertEqual(status, 0, screen)
+        self.assertIn("history was not exported", screen)
+        self.assertIn("Deleted tokyo", screen)
+        self.assertNotIn("Delete anyway", screen)
+        self.assertTrue(out.exists())
+        self.assertFalse((self.fx.accounts / "tokyo.json").exists())
+        self.assertFalse((self.fx.accounts / ".timezones" / "tokyo").exists())
+        self.assertTrue((self.fx.accounts / "sydney.json").exists())
+
+    def test_export_then_remove_active_account_keeps_live_login(self):
+        out = self.fx.root / "moved.acc"
+        status, screen = self.run_pty(["export", "sydney", "--with-history", "-o", str(out)], [
+            (b"Remove sydney from this Mac? (y/N) ", b"y\r")])
+        self.assertEqual(status, 0, screen)
+        self.assertNotIn("history was not exported", screen)
+        self.assertIn("'sydney' is active", screen)
+        self.assertFalse((self.fx.accounts / "sydney.json").exists())
+        self.assertFalse((self.fx.accounts / ".active").exists())
+        self.assertTrue((self.fx.home / ".claude.json").exists())
 
     def test_picker_all_toggle_and_cancel(self):
         out = self.fx.root / "picked.acc"

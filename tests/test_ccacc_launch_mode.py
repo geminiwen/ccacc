@@ -222,6 +222,37 @@ main use tokyo --no-yolo
         self.assertIsNone(entry["tz"])
         self.assertEqual(entry["browser"], "false")
 
+    def always_yolo(self, content='{"alwaysYOLO": true}'):
+        settings = self.home / ".ccacc" / "settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(content)
+
+    def test_always_yolo_applies_when_no_choice_is_recorded(self):
+        self.always_yolo()
+        # After 'new': no active profile and no record.
+        (self.accounts / ".active").unlink()
+        self.mode.unlink(missing_ok=True)
+        self.assertEqual(self.fixture.cli("launch-mode").stdout, "true\n")
+        self.launch(["/login"])
+        self.assertEqual(self.fixture.records(self.fixture.launches)[-1]["args"],
+                         ["--dangerously-skip-permissions", "/login"])
+        # After 'save': the active profile has no record yet.
+        self.fixture.harness("main save perth --timezone UTC")
+        self.assertFalse(self.mode.exists())
+        self.assertEqual(self.fixture.cli("launch-mode").stdout, "true\n")
+
+    def test_recorded_choice_and_bad_settings_override_always_yolo(self):
+        self.always_yolo()
+        self.fixture.harness("main use sydney --no-yolo")
+        self.assertEqual(self.fixture.cli("launch-mode").stdout, "false\n")
+        self.seed(account="tokyo")
+        self.assertEqual(self.fixture.cli("launch-mode").stdout, "false\n")
+        self.mode.unlink()
+        for content in ("{bad", '{"alwaysYOLO": "true"}', '{"alwaysYOLO": false}'):
+            with self.subTest(content=content):
+                self.always_yolo(content)
+                self.assertEqual(self.fixture.cli("launch-mode").stdout, "false\n")
+
     def test_chosen_mode_prepends_one_flag_without_classifying_caller_argv(self):
         self.fixture.harness("main use sydney --yolo")
         for shell in ("bash", "zsh"):

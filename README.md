@@ -175,7 +175,8 @@ permissions. The old `--yes` option has been removed and is rejected as an unkno
 option. YOLO adds `--dangerously-skip-permissions` to hooked Claude
 launches while that profile is active; caller-supplied flags are still forwarded.
 The choice belongs to the current selection, not the profile backup. Successful
-save/new clear it, and unnamed sessions always use normal permissions.
+save/new clear it; until the next `use`, hooked launches (including the unnamed
+session after `new`) follow `alwaysYOLO`, and use normal permissions without it.
 
 Choosing the already-active profile changes its launch mode without reloading an
 older backup. A clean logged-out unnamed session can use a saved profile directly;
@@ -212,7 +213,7 @@ keys are ignored.
 
 | Key | Type | Effect |
 | --- | --- | --- |
-| `alwaysYOLO` | boolean | When `true`, every `ccacc use` without `--yolo` or `--no-yolo` turns YOLO on without asking, on a terminal or not, and says so on stderr. `--no-yolo` still wins. Missing or `false` keeps the `YOLO? (y/N)` behaviour. |
+| `alwaysYOLO` | boolean | When `true`, every `ccacc use` without `--yolo` or `--no-yolo` turns YOLO on without asking, on a terminal or not, and says so on stderr. `--no-yolo` still wins. It also applies when no choice is recorded: after `new` (the unnamed session, including `claude /login`) and after `save`. Missing or `false` keeps the `YOLO? (y/N)` behaviour. |
 
 YOLO means hooked Claude launches skip permission prompts, so enable this only if
 you accept that for every account you switch to. `use` reads the file before any
@@ -357,6 +358,12 @@ profile is exported, its backup is first refreshed from the Keychain and
 `~/.claude.json`, exactly as `use` does when switching away, and its history is
 copied from the live `~/.claude` paths. Claude Code may keep running: nothing is
 moved and `~/.claude.json` is not changed.
+
+On a terminal, after the archive is written, export asks `Remove <names> from this
+Mac? (y/N)`. Only `y` deletes the exported profiles, like `ccacc rm` without its own
+prompt; anything else keeps them. Without `--with-history` it first warns that their
+history is not in the archive. Removing the active profile only stops saving it:
+its current login and history stay in place. Without a terminal export never asks.
 
 Import never switches accounts. It leaves the Keychain, `~/.claude.json`, the
 active profile, the YOLO choice and live `~/.claude` paths alone; imported

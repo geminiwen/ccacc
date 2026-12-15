@@ -174,7 +174,8 @@ Commands:
   new                   Log out to a clean session
   rename <old> <new>    Rename a saved account
   export [name ...] [--with-history] [-o <file.acc>]
-                        Export saved accounts to one archive (not encrypted)
+                        Export saved accounts to one archive (not encrypted),
+                        then offer to remove them from this Mac
   import <file.acc> [--rename old=new ...]
                         Import accounts from an archive (does not switch)
   rm <name>             Delete a saved account${surge_line}
@@ -183,7 +184,8 @@ Commands:
   help                  Show this help message
   -v, --version         Show version information
 
-Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question.
+Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
+and also turns YOLO on after 'new' and 'save'.
 
 EOF
 }
@@ -494,8 +496,9 @@ timezone_command() {
     read_timezone_file "$TIMEZONES_DIR/$name"
 }
 
-# Internal read-only API for the fixed hook. Invalid, absent, stale or unsafe
-# session metadata always means normal permissions; no startup/credential work.
+# Internal read-only API for the fixed hook. Invalid, stale or unsafe session
+# metadata always means normal permissions; an absent record follows alwaysYOLO.
+# No startup/credential work.
 launch_mode_command() {
     local active path="$LAUNCH_MODE_FILE"
     case "${HOME:-}" in /*) ;; *) printf 'false\n'; return 0 ;; esac
@@ -503,7 +506,16 @@ launch_mode_command() {
         if [ -L "$path" ]; then printf 'false\n'; return 0; fi
         path=${path%/*}
     done
-    if [ ! -f "$ACTIVE_FILE" ] || ! timezone_command >/dev/null 2>&1 || [ ! -f "$LAUNCH_MODE_FILE" ]; then
+    local status=0
+    timezone_command >/dev/null 2>&1 || status=$?
+    case "$status" in 0|3) ;; *) printf 'false\n'; return 0 ;; esac
+    # No choice recorded for this session (after 'new' or 'save'): the explicit
+    # alwaysYOLO opt-in applies, as it does in 'use'. Unreadable settings mean false.
+    if [ ! -e "$LAUNCH_MODE_FILE" ]; then
+        read_always_yolo 2>/dev/null || printf 'false\n'
+        return 0
+    fi
+    if [ ! -f "$ACTIVE_FILE" ] || [ ! -f "$LAUNCH_MODE_FILE" ]; then
         printf 'false\n'; return 0
     fi
     active=$(jq -Rser 'select(test("^[A-Za-z0-9][A-Za-z0-9._-]*\\n?\\z"))
@@ -2724,8 +2736,10 @@ surge_command() {
 }
 
 # Function to delete a saved account
+# Optional second argument --confirmed (export's removal question already asked):
+# no warning or prompt of its own.
 delete_command() (
-    local name="${1:-}" reply='' active
+    local name="${1:-}" confirmed="${2:-}" reply='' active
     local _ccacc_profile_tx_dir='' _ccacc_profile_tx_committed='' _ccacc_profile_tx_writes=''
     local -a _ccacc_profile_tx_entries
     umask 077
@@ -2750,14 +2764,18 @@ delete_command() (
     fi
     active=$(active_account)
     if [ "$active" = "$name" ]; then
-        echo -e "${YELLOW}Warning: '${name}' is currently active; its login and history stay in place but are no longer saved${NC}"
         _ccacc_profile_tx_entries+=("file|$ACTIVE_FILE")
-    else
-        echo -e "${YELLOW}Warning: this deletes the saved login and history of '${name}'${NC}"
     fi
-    if ! IFS= read -r -n 1 -p "Delete anyway? (y/N): " reply; then reply=''; fi
-    echo
-    case "$reply" in y|Y) ;; *) return 1 ;; esac
+    if [ "$confirmed" != --confirmed ]; then
+        if [ "$active" = "$name" ]; then
+            echo -e "${YELLOW}Warning: '${name}' is currently active; its login and history stay in place but are no longer saved${NC}"
+        else
+            echo -e "${YELLOW}Warning: this deletes the saved login and history of '${name}'${NC}"
+        fi
+        if ! IFS= read -r -n 1 -p "Delete anyway? (y/N): " reply; then reply=''; fi
+        echo
+        case "$reply" in y|Y) ;; *) return 1 ;; esac
+    fi
     _ccacc_profile_tx_entries+=("file|$ACCOUNTS_DIR/$name.json" "file|$ACCOUNTS_DIR/$name.credentials"
         "file|$ACCOUNTS_DIR/$name.credentials.enc" "file|$ACCOUNTS_DIR/$name.surge" "file|$ACCOUNTS_DIR/$name.weekly" "file|$ALIASES_DIR/$name.json" "file|$TIMEZONES_DIR/$name"
         "dir|$ACCOUNTS_DIR/$name")
@@ -2928,7 +2946,7 @@ human_size() {
 # backup is refreshed from the Keychain and ~/.claude.json first, as 'use' does when switching
 # away. Claude Code may keep running: the active account's history is copied from its live paths.
 export_command() (
-    local output='' with_history=false name active='' status picked directory staging='' temporary=''
+    local output='' with_history=false name active='' status picked directory staging='' temporary='' answer
     local item source target entry label path size count skipped accounts_json='[]' listed=' '
     local -a names summaries picked
     names=() summaries=()
@@ -3068,6 +3086,24 @@ export_command() (
     ok "Exported ${#names[@]} account$([ "${#names[@]}" -eq 1 ] || echo s) to $output ($(human_size "$size"))"
     for entry in "${summaries[@]}"; do printf '  %s\n' "$entry"; done
     echo -e "${YELLOW}Warning: $(basename -- "$output") is not encrypted: it holds plaintext Claude login tokens. Anyone with the file can use these logins; keep it private and delete it when done.${NC}" >&2
+    # Offer to move the accounts off this Mac now that the archive holds them.
+    [ -t 0 ] && [ -t 2 ] || return 0
+    trap - EXIT
+    rm -rf -- "$staging"
+    if [ "$with_history" = false ]; then
+        echo "Their history was not exported; removing them deletes it from this Mac." >&2
+    fi
+    if [ -n "$active" ]; then
+        echo "'$active' is active: its current login and history stay in place but are no longer saved." >&2
+    fi
+    printf 'Remove %s from this Mac? (y/N) ' "${names[*]}" >&2
+    if ! IFS= read -r answer; then answer=''; fi
+    case "$answer" in y|Y|[yY][eE][sS]) ;; *) echo "Kept the account$([ "${#names[@]}" -eq 1 ] || echo s) on this Mac." >&2; return 0 ;; esac
+    status=0
+    for name in "${names[@]}"; do
+        delete_command "$name" --confirmed || status=1
+    done
+    return "$status"
 )
 
 # Print the reason archive $1 must not be extracted, or nothing. Only regular files and

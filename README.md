@@ -79,6 +79,7 @@ ccacc save work                              # Choose work's saved timezone inde
 ccacc use personal                          # Auto-back up outgoing account, choose YOLO, switch
 ccacc use                                   # Pick a saved profile in the terminal
 ccacc list                                  # List profiles; ls is an alias
+ccacc list --json                           # The same profiles as one JSON document, for programs
 ccacc current                               # Show current email, saved name, weekly reset and login expiry
 ccacc timezone                              # Read the current session timezone
 ccacc timezone work                         # Read a saved profile's timezone
@@ -189,6 +190,21 @@ If Claude Code is running, `save`, switching `use` and `new` first ask
 `Claude Code is running. Close it now? (y/N)`. Only `y` closes it and continues;
 any other answer cancels with nothing changed. Without a terminal they refuse
 instead of asking, and they never close the Claude Code session that runs ccacc.
+
+A program that has already asked its user can pass `--close-claude` to a named
+`use`: it closes a running Claude Code without asking and works without a
+terminal. It still never closes the Claude Code session that runs ccacc (or any
+other parent process), and every other check stays. `use --close-claude` never
+reads the terminal or stdin. Where `use` would otherwise ask something, it
+refuses with nothing changed: without a name (no picker), when the logged-out
+session left files behind (run `ccacc new` first), and when login backups from an
+older ccacc are still encrypted (run `ccacc use <name>` in a terminal once).
+Without `--yolo` or `--no-yolo` it follows `alwaysYOLO`, else normal permissions,
+as for any noninteractive `use`:
+
+```bash
+ccacc use work --close-claude --no-yolo
+```
 Switching stops Claude Code processes owned by the current user, including
 those using other config directories; it leaves those other directories' credentials
 and files unchanged. Fully quit Claude.app and its browser-extension helpers
@@ -245,6 +261,38 @@ sent anywhere.
 `list` prints one line per profile under a header. When that table is wider
 than the terminal, each profile takes two lines instead: name, email and plan,
 then the weekly reset, login expiry and Surge policies underneath.
+
+## Listing for programs
+
+`ccacc list --json` (or `ls --json`) prints exactly one JSON document on stdout,
+without colour; notes and errors go to stderr, and an error exits non-zero. The
+profiles come in the same order as the table:
+
+```json
+{
+  "version": 1,
+  "active": "work",
+  "accounts": [
+    {
+      "name": "work",
+      "email": "work@example.com",
+      "plan": "Max",
+      "weeklyResetAt": 1797000000,
+      "loginExpiresAt": 1798000000,
+      "surge": {"Claude": "JP1"},
+      "timezone": "Asia/Tokyo",
+      "active": true
+    }
+  ]
+}
+```
+
+`active` is the active saved profile, or `null` for an unnamed session or while
+recovery is pending. `plan` is the label the table shows. `weeklyResetAt` is the
+next weekly reset and `loginExpiresAt` the login expiry, both in Unix seconds and
+read the same way as for the table. `surge` holds the saved Surge choices and
+`timezone` the saved zone. Any value ccacc does not know is `null`. With no saved
+profiles the list is empty: `{"version":1,"active":null,"accounts":[]}`.
 
 ## Backup boundaries
 
@@ -410,6 +458,11 @@ These guards block further account changes and hooked launches. Inspect its
 without overwriting existing data before removing the guard. A failed credential
 restore may require a saved profile or a fresh login. Keychain snapshots
 stay in memory; cleanup does not create plaintext Keychain recovery files.
+
+Whenever `use --close-claude` would need to ask a question (see Switching and
+permissions), it refuses before closing Claude Code or changing anything: the
+reason goes to stderr and the exit status is non-zero. A failure after Claude Code
+was closed is handled like any other `use` failure below.
 
 A late `use` failure can leave some target state applied. Read the error and inspect
 the current account before retrying; the command does not claim a completed switch.

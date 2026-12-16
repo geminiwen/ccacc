@@ -286,7 +286,7 @@ mv "$HOME/logged-in.json" "$HOME/.claude.json"
         live = self.home / ".claude/sessions"
         self.assertEqual({p.name: p.read_bytes() for p in live.iterdir()}, sessions)
         self.assertFalse((self.accounts / "kept/sessions").exists())
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         self.assertFalse(live.exists())
         self.assertEqual({p.name: p.read_bytes() for p in (self.accounts / "kept/sessions").iterdir()}, sessions)
         self.run_body("main use kept")
@@ -915,7 +915,7 @@ main new
         remnants.mkdir()
         (remnants / "unowned.txt").write_text("retain this unowned history")
         self.pending.write_text("Europe/Paris\n")
-        result = self.run_body("main new", stdin="9\nEurope/Paris\n")
+        result = self.run_body("main new", stdin="8\nEurope/Paris\n")
         self.assertIn("Choose timezone", result.stderr)
         self.assertEqual(self.fixture.cli("timezone").stdout, "Europe/Paris\n")
         self.assertFalse(self.pending.exists())
@@ -940,7 +940,7 @@ main new
         self.assertIn("Cleaned current account", result.stdout)
         self.assertFalse((self.home / ".ccacc-shell/hook.sh").exists())
         self.assertFalse(self.pending.exists())
-        self.run_body("new_command", stdin="9\nEurope/Paris\n")
+        self.run_body("new_command", stdin="8\nEurope/Paris\n")
         self.assertEqual(self.fixture.cli("timezone").stdout, "Europe/Paris\n")
         self.assertFalse((self.home / ".ccacc-shell/hook.sh").exists())
 
@@ -983,10 +983,10 @@ main new
 
     def test_new_preset_custom_default_and_eof_reset_selection(self):
         self.saved_active()
-        for answer, expected in (("3\n", "Asia/Tokyo"), ("9\nEurope/Paris\n", "Europe/Paris"),
+        for answer, expected in (("2\n", "Asia/Tokyo"), ("8\nEurope/Paris\n", "Europe/Paris"),
                                  ("\n", None), ("1\n", "UTC"), ("", None),
-                                 ("2\n", "Asia/Shanghai"), ("9\n\n", None),
-                                 ("3\n", "Asia/Tokyo"), ("9\n", None)):
+                                 ("3\n", "Asia/Jakarta"), ("8\n\n", None),
+                                 ("2\n", "Asia/Tokyo"), ("8\n", None)):
             with self.subTest(answer=answer):
                 self.run_body("main new", stdin=answer)
                 self.assertFalse(self.active.exists())
@@ -1002,7 +1002,7 @@ main new
         self.assertEqual(self.fixture.cli("timezone", "kept").stdout, "UTC\n")
 
     def test_selected_unnamed_session_ignores_stale_yolo_record(self):
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         (self.accounts / ".launch-mode").write_text('{"version":1,"account":"kept","yolo":true}')
         self.assertEqual(self.fixture.cli("timezone").stdout, "Asia/Tokyo\n")
         result = self.fixture.cli("launch-mode")
@@ -1011,7 +1011,7 @@ main new
     def test_invalid_and_cancelled_timezone_precede_all_account_mutations(self):
         self.saved_active()
         before = self.snapshot()
-        for answer in ("q\n", "Q\n", "10\n", "UTC\n", "9\nInvalid/Zone\n", "\x1b\n", "9\n../UTC\n"):
+        for answer in ("q\n", "Q\n", "9\n", "UTC\n", "8\nInvalid/Zone\n", "\x1b\n", "8\n../UTC\n"):
             with self.subTest(answer=answer):
                 self.run_body("main new", success=False, stdin=answer)
                 self.assertEqual(self.snapshot(), before)
@@ -1025,7 +1025,7 @@ main new
                 self.fixture.startup(shell)
                 self.fixture.cli("configure-shell")
                 hook = self.hook_snapshot()
-                for answer, expected in (("3\n", "Asia/Tokyo"), ("9\nEurope/Paris\n", "Europe/Paris"), ("\n", None)):
+                for answer, expected in (("2\n", "Asia/Tokyo"), ("8\nEurope/Paris\n", "Europe/Paris"), ("\n", None)):
                     self.run_body("main new; require_shell_hook", stdin=answer)
                     source = shlex.quote(str(self.home / ".ccacc-shell/hook.sh"))
                     parent = self.home / "parent-env.json"
@@ -1041,7 +1041,7 @@ main new
                     self.assertEqual(self.fixture.cli("launch-mode").stdout, "false\n")
 
     def test_save_uses_explicit_zone_and_retains_pending_on_failure(self):
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         self.login()
         before = self.selection.read_bytes()
         for failure in ("migrate_encrypted_backups() { return 1; }", "save_account() { return 1; }",
@@ -1064,7 +1064,7 @@ main new
         self.assertFalse(self.selection.exists())
 
     def test_selected_unnamed_login_then_first_save_requires_its_own_picker(self):
-        self.run_body("main new", stdin="9\nEurope/Paris\n")
+        self.run_body("main new", stdin="8\nEurope/Paris\n")
         source = shlex.quote(str(self.home / ".ccacc-shell/hook.sh"))
         self.fixture.interactive("bash", f". {source}\nclaude /login\n", startup=False)
         launch = self.fixture.records(self.fixture.launches)[-1]
@@ -1072,19 +1072,19 @@ main new
                          ("Europe/Paris", "false", ["/login"]))
         self.login()
         before = self.snapshot()
-        for answer in ("", "\n", "9\n"):
+        for answer in ("", "\n", "8\n"):
             result = self.run_body("main save first", stdin=answer, success=False)
             self.assertIn("Choose timezone", result.stderr)
             self.assertEqual(self.snapshot(), before)
             self.assertEqual(self.fixture.cli("timezone").stdout, "Europe/Paris\n")
-        result = self.run_body("main save first", stdin="3\n")
+        result = self.run_body("main save first", stdin="2\n")
         self.assertIn("Choose timezone", result.stderr)
         self.assertEqual(self.fixture.cli("timezone").stdout, "Asia/Tokyo\n")
         self.assertFalse(self.selection.exists())
 
     def test_use_retains_selection_on_failure_and_clears_on_success(self):
         self.saved_active()
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         before = self.selection.read_bytes()
         for failure in ("migrate_encrypted_backups() { return 1; }", "load_account() { return 1; }",
                         "unstash_paths() { return 1; }", "apply_surge() { return 1; }"):
@@ -1094,7 +1094,7 @@ main new
             # named timezone still wins a retained stale unnamed selection.
             if self.active.exists():
                 self.assertEqual(self.fixture.cli("timezone").stdout, "UTC\n")
-            self.run_body("main new", stdin=self.new_input("3\n"))
+            self.run_body("main new", stdin=self.new_input("2\n"))
         self.run_body("main use kept")
         self.assertFalse(self.selection.exists())
         self.assertEqual(self.fixture.cli("timezone").stdout, "UTC\n")
@@ -1130,7 +1130,7 @@ main new
                 self.assertFalse(self.fixture.launches.exists())
 
     def test_unsafe_and_readonly_selection_fail_before_cleanup(self):
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         saved = self.selection.read_bytes()
         self.selection.chmod(0o400)
         before = self.snapshot()
@@ -1150,7 +1150,7 @@ main new
         self.assertEqual(outside.read_bytes(), saved)
 
     def test_unnamed_getter_rejects_symlinked_parent_and_nonregular_metadata(self):
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         self.selection.unlink()
         self.selection.mkdir()
         self.assertEqual(self.fixture.cli("timezone", success=False).returncode, 1)
@@ -1165,7 +1165,7 @@ main new
         self.assertEqual(self.snapshot(), before)
 
     def test_new_metadata_publish_failure_restores_previous_selection(self):
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         before = self.selection.read_bytes(), self.selection.stat().st_mtime_ns
         self.run_body(r'''
 mv() {
@@ -1179,7 +1179,7 @@ main new
         self.assertFalse((self.accounts / ".cleanup-recovery").exists())
 
     def test_metadata_rollback_failure_retains_recovery_and_blocks_launch(self):
-        self.run_body("main new", stdin="3\n")
+        self.run_body("main new", stdin="2\n")
         self.run_body(r'''
 mv() {
     if [ "$1" = "$CLEANUP_RECOVERY_DIR/selected-session" ]; then return 1; fi

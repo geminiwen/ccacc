@@ -72,7 +72,7 @@ lookup and the line.
 ## Account workflow
 
 ```bash
-ccacc save personal --timezone Asia/Shanghai # Save the current login and name it
+ccacc save personal --timezone Asia/Tokyo    # Save the current login and name it
 ccacc new                                   # Back up/confirm, choose optional TZ, log out
 claude /login                               # Login in the unnamed session
 ccacc save work                              # Choose work's saved timezone independently
@@ -106,9 +106,8 @@ its saved identity, backup, timezone, policy choices and stored stash.
 
 ## Timezones and launches
 
-After the backup step, `new` offers UTC, Asia/Shanghai, Asia/Tokyo, Asia/Jakarta,
-Australia/Sydney, Europe/London, America/New_York, America/Los_Angeles, or a custom
-IANA timezone. Blank or EOF means default: `TZ` is genuinely unset in the Claude
+After the backup step, `new` offers UTC, Asia/Tokyo, Asia/Jakarta, Australia/Sydney,
+Europe/London, America/New_York, America/Los_Angeles, or a custom IANA timezone. Blank or EOF means default: `TZ` is genuinely unset in the Claude
 child process. `q` cancels; invalid input fails before process shutdown or account
 changes. The command accepts no arguments and never infers a zone from aliases,
 account names, host settings or the calling shell's `TZ`.

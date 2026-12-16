@@ -248,7 +248,7 @@ main use foo
         self.run_harness('main save example', stdin="1\n")
         self.run_harness('main save example --timezone Australia/Sydney')
         self.assertEqual((backup.read_bytes(), backup.stat().st_mtime_ns, backup.stat().st_mode), before)
-        self.run_harness('main save missing', stdin="9\nEurope/London\n")
+        self.run_harness('main save missing', stdin="8\nEurope/London\n")
         self.assertFalse(self.metadata_path("missing").exists())
         self.assertFalse(self.probes.exists())
         self.assertEqual(self.run_cli("timezone", "example").stdout, "Australia/Sydney\n")
@@ -264,10 +264,10 @@ main use foo
         self.metadata_path("Asia.Tokyo").write_text(json.dumps({"env": {"TZ": "Asia/Tokyo"}}))
         result = self.run_harness('main save Asia.Tokyo', stdin="1\n")
         self.assertIn("1) UTC", result.stderr)
-        self.assertIn("9) Custom IANA timezone", result.stderr)
+        self.assertIn("8) Custom IANA timezone", result.stderr)
         self.assertEqual((self.timezones / "Asia.Tokyo").read_text(), "UTC\n")
         self.assertEqual(self.metadata("Asia.Tokyo"), {"env":{"TZ":"Asia/Tokyo"}})
-        self.run_harness('main save absent', stdin="9\nEurope/Paris\n")
+        self.run_harness('main save absent', stdin="8\nEurope/Paris\n")
         self.assertEqual(self.run_cli("timezone", "absent").stdout, "Europe/Paris\n")
         self.assertFalse(self.metadata_path("absent").exists())
         self.assertEqual((self.timezones / "absent").stat().st_mode & 0o777, 0o600)
@@ -275,13 +275,13 @@ main use foo
 
     def test_numbered_choice_includes_jakarta_and_rejects_out_of_range(self):
         (self.home / ".claude.json").write_text("{}")
-        result = self.run_harness('main save jakarta', stdin="4\n")
-        self.assertIn("4) Asia/Jakarta", result.stderr)
+        result = self.run_harness('main save jakarta', stdin="3\n")
+        self.assertIn("3) Asia/Jakarta", result.stderr)
         self.assertEqual(self.run_cli("timezone", "jakarta").stdout, "Asia/Jakarta\n")
-        for choice in ("0", "10", "04", "x"):
+        for choice in ("0", "9", "03", "x"):
             with self.subTest(choice=choice):
                 result = self.run_harness('main save bad', success=False, stdin=f"{choice}\n")
-                self.assertIn("select a number from 1 to 9", result.stderr)
+                self.assertIn("select a number from 1 to 8", result.stderr)
                 self.assertFalse((self.timezones / "bad").exists())
 
     def test_explicit_and_saved_choices_never_prompt(self):
@@ -316,8 +316,8 @@ save_account() { printf 'save\\n' >> "$FORBIDDEN"; return 98; }
                         'save target --timezone UTC --timezone UTC',
                         'new target --timezone ""', 'new target extra'):
             with self.subTest(command=command):
-                for stdin in ("", "\n", "0\n", "10\n", "UTC\n", "1+1\n", "9\n", "9\n\n",
-                              "9\nInvalid/Zone\n1\n") if command in ('save target', 'new target') else ("",):
+                for stdin in ("", "\n", "0\n", "9\n", "UTC\n", "1+1\n", "8\n", "8\n\n",
+                              "8\nInvalid/Zone\n1\n") if command in ('save target', 'new target') else ("",):
                     self.run_harness(forbidden + "main " + command, stdin=stdin, success=False)
                     after = {path.relative_to(self.home): path.read_bytes()
                              for path in self.home.rglob("*") if path.is_file()}

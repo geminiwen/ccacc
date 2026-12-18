@@ -184,7 +184,7 @@ unsaved login or unowned history/session files must be saved first. An otherwise
 directory; any entries, including hidden files or links, still require saving.
 If the unnamed session is not logged in (for example Claude Code was launched after
 `new` and quit at its login screen), `use` lists the files it left behind and asks
-once whether to discard them with the same cleanup as `new` and switch; only `y`
+once whether to discard the listed files and switch; only `y`
 continues. Without a terminal it refuses and suggests `ccacc new`, then `ccacc use <name>`.
 If Claude Code is running, `save`, switching `use` and `new` first ask
 `Claude Code is running. Close it now? (y/N)`. Only `y` closes it and continues;
@@ -343,16 +343,28 @@ remote/policy cache files, plugin directory/catalog caches and recognized
 timestamped cleaner recovery copies. Those extra runtime paths are not part of
 the account archive.
 
-The same cleanup runs when you confirm discarding a logged-out session in `use`.
-It also removes the following paths under `~/.claude`:
+Every actual `use` switch clears `policy-limits.json`, its `.stamp.json` and
+`.signature.json` files, `remote-settings.json`, its `.signature.json` and
+`.synced-at` files, and `cache/model-catalog`. Claude Code can rebuild these.
 
-- `skills/synced` and `plugins/synced`. Local skills and plugins outside these
-  directories stay in place.
-- `cache/model-catalog` and `cc-plugin-buddy/buddies.json`. The rest of
-  `cache` stays shared. No part of it is archived.
-- `state/lower-auto-showings-<16 hex digits>.json`. Other state files stay in place.
-- `policy-limits.json.signature.json`, `remote-settings.json.signature.json`
-  and `remote-settings.json.synced-at`.
+For data that can contain several accounts at once, `use` keeps a private store
+under `~/.claude/accounts/.switch-data`. It restores only entries matching the
+selected profile's saved identifiers, even on the first switch:
+
+- In `skills/synced` and `plugins/synced`, the matching
+  `<organizationUuid>_<accountUuid>` directory and its `.bucket-<organizationUuid>_<accountUuid>` marker.
+- In `cc-plugin-buddy/buddies.json`, entries keyed by the account UUID in the
+  `accounts` and `hints` maps.
+- In `state/lower-auto-showings-<16 hex digits>.json`, the file whose suffix
+  matches the first 16 hex digits of SHA-256 of the account UUID.
+
+Unmatched data stays in the store. Profiles with the same identifiers share
+those entries. Local skills and plugins, other state files and settings stay
+in place. Cancelling or choosing the active profile leaves these paths alone.
+
+A logged-out `use` keeps this separation even when you confirm discarding
+other leftovers. Explicit `new` clears the live synced directories, Buddy file,
+matching 16-digit state files and caches above. It leaves the private store alone.
 
 `new` deletes `sonnet46PickMoveDone` from the live configuration. Like
 `fable51OrgPickMoveDone`, it follows the profile on save and switch because

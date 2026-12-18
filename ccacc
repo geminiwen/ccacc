@@ -2140,6 +2140,131 @@ pick_saved_account() (
     done
 )
 
+# Claude can leave several accounts' data in the same directory. Keep the
+# original keys in a private store and take out only the selected identity.
+# No ownership is inferred from .active or from a profile's display name.
+SWITCH_STORE="$ACCOUNTS_DIR/.switch-data"
+SWITCH_CACHES=(policy-limits.json policy-limits.json.stamp.json policy-limits.json.signature.json
+    remote-settings.json remote-settings.json.signature.json remote-settings.json.synced-at cache/model-catalog)
+SWITCH_SYNC=(skills/synced plugins/synced)
+SWITCH_BUDDY=cc-plugin-buddy/buddies.json
+
+switch_paths_safe() {
+    local root entry path kind found
+    [ ! -d "$CONFIG_DIR/state" ] && [ ! -d "$SWITCH_STORE/state" ] || command -v shasum >/dev/null || return 1
+    for entry in "${SWITCH_CACHES[@]}"; do
+        kind=file
+        [ "$entry" != cache/model-catalog ] || kind=dir
+        path="$CONFIG_DIR/$entry"
+        _ccacc_shell_path "$path" "$kind" || return 1
+        [ ! -e "$path" ] || cleanup_parent_is_writable "$path" || return 1
+    done
+    for root in "$CONFIG_DIR" "$SWITCH_STORE"; do
+        for entry in "${SWITCH_SYNC[@]}" state "$SWITCH_BUDDY"; do
+            path="$root/$entry"
+            kind=dir
+            [ "$entry" != "$SWITCH_BUDDY" ] || kind=file
+            _ccacc_shell_path "$path" "$kind" && cleanup_parent_is_writable "$path" || return 1
+            [ -d "$path" ] || continue
+            [ -r "$path" ] && [ -w "$path" ] && [ -x "$path" ] || return 1
+            if [ "$entry" != state ]; then
+                found=$(find "$path" ! -type d ! -type f -print) && [ -z "$found" ] || return 1
+            fi
+        done
+        for path in "$root/state"/lower-auto-showings-*.json; do
+            [[ "${path##*/}" =~ ^lower-auto-showings-[[:xdigit:]]{16}\.json$ ]] || continue
+            _ccacc_shell_path "$path" file || return 1
+        done
+    done
+}
+
+# A newer live copy wins. Keep collisions and unreadable formats for recovery.
+switch_retire() {
+    local dir
+    dir=$(mktemp -d "$SWITCH_STORE/recovered.XXXXXXXX") && mv "$1" "$dir/"
+}
+
+switch_collect() {
+    local path="$1" dest="$SWITCH_STORE/${1#"$CONFIG_DIR"/}"
+    mkdir -p -m 700 "${dest%/*}" || return 1
+    [ ! -e "$dest" ] || switch_retire "$dest" || return 1
+    mv "$path" "$dest"
+}
+
+switch_restore() {
+    [ -e "$SWITCH_STORE/$1" ] || return 0
+    mkdir -p -m 700 "$CONFIG_DIR/${1%/*}" && mv "$SWITCH_STORE/$1" "$CONFIG_DIR/$1"
+}
+
+# Split both maps. Keep unknown fields and unrecognized hint formats private.
+switch_buddy() {
+    local live="$CONFIG_DIR/$SWITCH_BUDDY" saved="$SWITCH_STORE/$SWITCH_BUDDY" file temp
+    local -a inputs=()
+    [ -f "$live" ] || [ -f "$saved" ] || return 0
+    mkdir -p -m 700 "${saved%/*}" || return 1
+    for file in "$saved" "$live"; do
+        [ -f "$file" ] || continue
+        if jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null 2>&1; then
+            # An opaque hints value must not prevent restoring keyed accounts.
+            if ! jq -e '[.accounts,.hints] | all(. == null or type == "object")' "$file" >/dev/null; then
+                temp=$(mktemp -d "$SWITCH_STORE/recovered.XXXXXXXX") && cp "$file" "$temp/" || return 1
+            fi
+            inputs+=("$file")
+        else
+            switch_retire "$file" || return 1
+        fi
+    done
+    [ "${#inputs[@]}" -gt 0 ] || return 0
+    temp=$(mktemp -d "$SWITCH_STORE/buddy.XXXXXXXX") || return 1
+    jq -s --arg id "$1" '
+        def keyed: if type == "object" then . else {} end;
+        reduce .[] as $v ({}; . as $old | . + $v |
+            .accounts = (($old.accounts // {}) + ($v.accounts | keyed)) |
+            .hints = (($old.hints // {}) + ($v.hints | keyed))) |
+        def own: with_entries(select(.key == $id and $id != ""));
+        {live: {accounts: (.accounts | own), hints: (.hints | own)},
+         saved: (if $id == "" then . else del(.accounts[$id], .hints[$id]) end)}
+    ' "${inputs[@]}" > "$temp/split" || return 1
+    jq '.saved' "$temp/split" > "$temp/store" && mv "$temp/store" "$saved" || return 1
+    if jq -e '.live | (.accounts + .hints | length) > 0' "$temp/split" >/dev/null; then
+        mkdir -p -m 700 "${live%/*}" && jq '.live' "$temp/split" > "$temp/live" &&
+            chmod 600 "$temp/live" && mv "$temp/live" "$live" || return 1
+    else
+        rm -f "$live" || return 1
+    fi
+    rm -rf "$temp"
+}
+
+switch_account_data() (
+    # mkdir -p applies -m only to the last component, including on macOS.
+    umask 077
+    local entry path id org bucket hash=''
+    id=$(jq -r '.oauthAccount.accountUuid | strings | select(test("^[a-zA-Z0-9-]+$"))' "$1") || return 1
+    org=$(jq -r '.oauthAccount.organizationUuid | strings | select(test("^[a-zA-Z0-9-]+$"))' "$1") || return 1
+    if [ -n "$id" ] && { [ -d "$CONFIG_DIR/state" ] || [ -d "$SWITCH_STORE/state" ]; }; then
+        hash=$(printf '%s' "$id" | shasum -a 256) || return 1
+        hash=${hash:0:16}
+    fi
+    for entry in "${SWITCH_SYNC[@]}"; do
+        for path in "$CONFIG_DIR/$entry"/* "$CONFIG_DIR/$entry"/.[!.]* "$CONFIG_DIR/$entry"/..?*; do
+            [ ! -e "$path" ] || switch_collect "$path" || return 1
+        done
+        if [ -n "$id" ] && [ -n "$org" ]; then
+            bucket="${org}_$id"
+            switch_restore "$entry/$bucket" && switch_restore "$entry/.bucket-$bucket" || return 1
+        fi
+    done
+    for path in "$CONFIG_DIR/state"/lower-auto-showings-*.json; do
+        [[ "${path##*/}" =~ ^lower-auto-showings-[[:xdigit:]]{16}\.json$ ]] || continue
+        switch_collect "$path" || return 1
+    done
+    [ -z "$hash" ] || switch_restore "state/lower-auto-showings-$hash.json" || return 1
+    switch_buddy "$id" || return 1
+    for entry in "${SWITCH_CACHES[@]}"; do
+        rm -rf "$CONFIG_DIR/$entry" || return 1
+    done
+)
+
 # Function to switch to a saved account
 use_command() (
     local name='' name_seen=false zone active mode=false answer='' staged_mode='' mode_option='' status
@@ -2195,11 +2320,14 @@ use_command() (
     }
     check_ready || return 1
     active=$(active_account)
+    if [ "$active" != "$name" ]; then
+        switch_paths_safe || { echo "Error: Unsafe account data path; account unchanged" >&2; return 1; }
+    fi
     if [ "$active" != "$name" ] && [ -z "$active" ] && ! clean_unnamed_session; then
         # Launching Claude after 'new' and quitting at its login screen leaves
         # files that belong to no account. Only that safe logged-out state may
         # discard them, with new's cleanup; any login or doubt still refuses.
-        if ! leftovers=$(logged_out_session_leftovers 2>/dev/null); then
+        if ! leftovers=$(logged_out_session_leftovers use 2>/dev/null); then
             echo "Error: Current login/history is not saved; run '$SCRIPT_NAME save <name>' first" >&2
             return 1
         fi
@@ -2262,9 +2390,11 @@ use_command() (
     if [ -n "$discard" ]; then discard_logged_out_session || return 1; fi
     migrate_encrypted_backups || return 1
     stop_claude || return 1
+    switch_paths_safe || return 1
     note_device_keys
     if [ -n "$active" ]; then backup_active || return 1; fi
     load_account "$name" || return 1
+    switch_account_data "$ACCOUNTS_DIR/$name.json" || return 1
     if [ -n "$active" ]; then
         stash_paths "$active" || return 1
         report_outgoing_backup "$active" "$verbose"
@@ -2572,12 +2702,13 @@ cleanup_session_preflight() {
     }
     for entry in "${ACCOUNT_PATHS[@]}"; do cleanup_paths+=("${entry#*|}"); done
     # ide/ holds live IDE discovery locks, not account data; it is never cleared here.
-    for entry in daemon jobs remote-settings.json remote-settings.json.signature.json remote-settings.json.synced-at \
-        policy-limits.json policy-limits.json.stamp.json policy-limits.json.signature.json \
-        plugins/plugin-directory-cache-v2.json plugins/plugin-catalog-cache.json \
-        skills/synced plugins/synced cache/model-catalog cc-plugin-buddy/buddies.json; do
+    for entry in daemon jobs "${SWITCH_CACHES[@]}" plugins/plugin-directory-cache-v2.json plugins/plugin-catalog-cache.json; do
         cleanup_paths+=("$CONFIG_DIR/$entry")
     done
+    # Explicit new clears live data. A use discard leaves it for the switch.
+    if [ "${1:-}" != use ]; then
+        for entry in "${SWITCH_SYNC[@]}" "$SWITCH_BUDDY"; do cleanup_paths+=("$CONFIG_DIR/$entry"); done
+    fi
     # Check the parent before expanding the glob, even if no files match.
     _ccacc_shell_path "$CONFIG_DIR/state" dir || {
         echo "Error: Unsafe cleanup path; cleanup incomplete: $CONFIG_DIR/state" >&2; return 1;
@@ -2588,7 +2719,7 @@ cleanup_session_preflight() {
             _ccacc_shell_path "$path" file || {
                 echo "Error: Unsafe cleanup path; cleanup incomplete: $path" >&2; return 1;
             }
-            cleanup_paths+=("$path")
+            [ "${1:-}" = use ] || cleanup_paths+=("$path")
         fi
     done
     _ccacc_shell_path "$HOME/.claude_backups" dir || {
@@ -2739,7 +2870,7 @@ logged_out_leftovers_are_safe() {
 # Uses the caller's cleanup locals, like cleanup_session_preflight.
 logged_out_session_preflight() {
     unnamed_session_is_logged_out && validate_unnamed_session && cleanup_config_preflight \
-        && cleanup_session_preflight && [ -z "$active" ] && logged_out_leftovers_are_safe
+        && cleanup_session_preflight "${1:-}" && [ -z "$active" ] && logged_out_leftovers_are_safe
 }
 
 # Read-only: prints the paths a logged-out discard would remove (tilde-shortened,
@@ -2747,7 +2878,7 @@ logged_out_session_preflight() {
 logged_out_session_leftovers() {
     local active='' credentials='' optional_credentials='' optional_existed='' path list=''
     local -a cleanup_paths
-    logged_out_session_preflight || return 1
+    logged_out_session_preflight "${1:-}" || return 1
     for path in "${cleanup_paths[@]}"; do
         [ -e "$path" ] || [ -L "$path" ] || continue
         case "$path" in "$HOME"/*) path="~/${path#"$HOME"/}" ;; esac
@@ -2765,7 +2896,7 @@ discard_logged_out_session() {
     local active='' credentials='' selected_zone='' save_name=''
     local optional_credentials='' optional_existed='' credentials_attempted='' config_attempted='' metadata_attempted=''
     local -a cleanup_paths staged_locations
-    if ! logged_out_session_preflight 2>/dev/null; then
+    if ! logged_out_session_preflight use 2>/dev/null; then
         echo "Error: Current login/history changed while preparing to discard it; nothing discarded, run '$SCRIPT_NAME use' again" >&2
         return 1
     fi

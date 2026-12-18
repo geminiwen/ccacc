@@ -1,4 +1,5 @@
 """Unnamed-session transitions with fixture files and fake crypto/login/processes."""
+import hashlib
 import json
 import shlex
 import os
@@ -1435,6 +1436,127 @@ main new
             result = self.run_body("main use kept" + options, success=False)
             self.assertNotIn("Confirm outgoing backup", result.stderr)
             self.assertEqual(self.snapshot(), before)
+
+    def switch_profiles(self):
+        self.saved_active()
+        for name in ("kept", "other"):
+            config = json.loads(self.config.read_text())
+            config["oauthAccount"].update(accountUuid=name, organizationUuid="org")
+            (self.accounts / f"{name}.json").write_text(json.dumps(config))
+            if name == "kept":
+                self.config.write_text(json.dumps(config))
+        for prefix, suffix in (("", ".credentials"), (".timezones/", "")):
+            shutil.copy(self.accounts / f"{prefix}kept{suffix}", self.accounts / f"{prefix}other{suffix}")
+
+    def mixed_data(self):
+        root = self.home / ".claude"
+        owners = ("kept", "other", "unknown")
+        buddy = root / "cc-plugin-buddy/buddies.json"
+        buddy.parent.mkdir()
+        buddy.write_text(json.dumps({key: {name: key + name for name in owners} for key in ("accounts", "hints")}))
+        for name in owners:
+            for kind in ("skills", "plugins"):
+                folder = root / kind / "synced"
+                (folder / f"org_{name}").mkdir(parents=True)
+                (folder / f"org_{name}/item").write_text(name)
+                (folder / f".bucket-org_{name}").write_text(name)
+            state = root / "state"
+            state.mkdir(exist_ok=True)
+            suffix = hashlib.sha256(name.encode()).hexdigest()[:16]
+            (state / f"lower-auto-showings-{suffix}.json").write_text(name)
+        for local in ("state/lower-auto-showings-short.json", "skills/local", "plugins/local"):
+            (root / local).write_text("shared")
+
+    def assert_isolated(self, name):
+        root = self.home / ".claude"
+        for kind in ("skills", "plugins"):
+            folder = root / kind / "synced"
+            self.assertEqual({p.name for p in folder.iterdir()}, {f"org_{name}", f".bucket-org_{name}"})
+            self.assertEqual((folder / f"org_{name}/item").read_text(), name)
+            self.assertEqual((root / kind / "local").read_text(), "shared")
+        self.assertEqual({p.read_text() for p in (root / "state").iterdir()}, {name, "shared"})
+        self.assertEqual(json.loads((root / "cc-plugin-buddy/buddies.json").read_text()),
+                         {key: {name: key + name} for key in ("accounts", "hints")})
+        self.assertEqual((root / "settings.json").read_text(), "shared settings")
+        self.assertEqual((self.accounts / ".switch-data/skills/synced/org_unknown/item").read_text(), "unknown")
+
+    def test_use_mixed_sync_roundtrip(self):
+        self.switch_profiles()
+        self.mixed_data()
+        root = self.home / ".claude"
+        caches = ("policy-limits.json", "policy-limits.json.stamp.json", "policy-limits.json.signature.json",
+                  "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at")
+        for name in ("other", "kept"):
+            for path in caches:
+                (root / path).write_text("old")
+            (root / "cache/model-catalog").mkdir(parents=True)
+            (root / "cache/model-catalog/item").write_text("old")
+            self.run_body(f"main use {name} --no-yolo")
+            self.assert_isolated(name)
+            for path in caches + ("cache/model-catalog",):
+                self.assertFalse((root / path).exists())
+
+    def test_use_preserves_opaque_buddy_hints_offline(self):
+        self.switch_profiles()
+        self.mixed_data()
+        buddy = self.home / ".claude/cc-plugin-buddy/buddies.json"
+        data = {"accounts": {"kept": 1, "other": 2}, "hints": ["unkeyed"]}
+        buddy.write_text(json.dumps(data))
+        self.run_body("main use other --no-yolo")
+        self.assertEqual(json.loads(buddy.read_text()), {"accounts": {"other": 2}, "hints": {}})
+        store = self.accounts / ".switch-data"
+        self.assertEqual(store.stat().st_mode & 0o777, 0o700)
+        self.assertEqual([json.loads(p.read_text()) for p in store.glob("recovered.*/buddies.json")], [data])
+
+    def test_use_mixed_logged_out(self):
+        self.switch_profiles()
+        self.run_body("main new")
+        self.mixed_data()
+        self.run_body("main use kept --no-yolo")
+        self.assert_isolated("kept")
+
+    def test_use_mixed_logged_out_discard_and_cancel(self):
+        self.switch_profiles()
+        self.run_body("main new")
+        self.mixed_data()
+        (self.home / ".claude/history.jsonl").write_text("discard")
+        self.ops.unlink(missing_ok=True)
+        before = self.snapshot()
+        status, stderr, _ = self.run_pty("main use kept --no-yolo", self.DISCARD_PROMPT, b"n\n")
+        self.assertNotEqual(status, 0, stderr)
+        self.assertEqual(self.snapshot(), before)
+        status, stderr, _ = self.run_pty("main use kept --no-yolo", self.DISCARD_PROMPT, b"y\n")
+        self.assertEqual(status, 0, stderr)
+        self.assertNotIn("skills/synced", stderr)
+        self.assert_isolated("kept")
+        self.run_body("main use other --no-yolo")
+        self.assert_isolated("other")
+
+    def test_use_same_and_cancel_leave_mixed_data_in_place(self):
+        self.switch_profiles()
+        self.mixed_data()
+        cache = self.home / ".claude/policy-limits.json"
+        cache.write_text("keep")
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual(cache.read_text(), "keep")
+        self.assertFalse((self.accounts / ".switch-data").exists())
+        before = self.snapshot()
+        self.run_body("confirm_close_claude() { return 1; }; main use other --no-yolo", success=False)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_use_rejects_links_before_stop_or_backup(self):
+        self.switch_profiles()
+        for rel in ("skills", "plugins/synced", "skills/synced/org_kept/link", "cache/model-catalog",
+                    "policy-limits.json", "state/lower-auto-showings-0123456789abcdef.json",
+                    "cc-plugin-buddy/buddies.json", "accounts/.switch-data/skills"):
+            link = self.home / ".claude" / rel
+            link.parent.mkdir(exist_ok=True, parents=True)
+            link.symlink_to(self.fixture.fixture)
+            before = self.snapshot()
+            self.run_body("main use other --no-yolo", success=False)
+            self.assertEqual(self.snapshot(), before)
+            self.assertNotIn("stop", self.operations())
+            link.unlink()
 
     def test_new_residue_preview_rollback_and_cleanup(self):
         self.accounts.mkdir(parents=True)

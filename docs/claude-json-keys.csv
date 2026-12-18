@@ -126,6 +126,7 @@ versionBeforeUpdate,shared,device,keep,install,"Claude Code version before the l
 lastClawdEntranceVersion,shared,device,keep,install,"Claude Code version the start-up animation last played for",observed
 migrationVersion,shared,device,keep,migration,"Last settings migration run on this computer",observed
 opusProMigrationComplete,shared,device,keep,migration,"Whether a model setting migration ran",observed
+sonnet46PickMoveDone,account,unknown,delete,migration,"Whether the Sonnet 4.6 model pick migration ran",name
 sonnet1m45MigrationComplete,shared,device,keep,migration,"Whether a model setting migration ran",observed
 unpinOpus47LaunchEffort,shared,device,keep,migration,"Whether a pinned effort setting migration ran",observed
 unpinOpus48LaunchEffort,shared,device,keep,migration,"Whether a pinned effort setting migration ran",observed

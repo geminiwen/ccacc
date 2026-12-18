@@ -1436,6 +1436,47 @@ main new
             self.assertNotIn("Confirm outgoing backup", result.stderr)
             self.assertEqual(self.snapshot(), before)
 
+    def test_new_residue_preview_rollback_and_cleanup(self):
+        self.accounts.mkdir(parents=True)
+        self.config.write_text(json.dumps({"sonnet46PickMoveDone": True, "settings": {"keep": True}}))
+        root = self.home / ".claude"
+        directories = ("skills/synced", "plugins/synced", "cache/model-catalog")
+        files = ("cc-plugin-buddy/buddies.json", "policy-limits.json.signature.json",
+                 "remote-settings.json.signature.json", "remote-settings.json.synced-at",
+                 "state/lower-auto-showings-0123456789abcdef.json",
+                 "state/lower-auto-showings-FEDCBA9876543210.json")
+        keep = ("skills/local/SKILL.md", "plugins/local/plugin.json", "cache/changelog.md",
+                "cc-plugin-buddy/local.json", "accounts/saved.json", "settings.json",
+                "state/lower-auto-showings-0123456789abcde.json",
+                "state/lower-auto-showings-0123456789abcdef0.json",
+                "state/lower-auto-showings-0123456789abcdeg.json",
+                "state/lower-auto-showings-0123456789abcdef.json.bak")
+        for name in files + keep + tuple(d + "/nested/item" for d in directories):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        before = self.snapshot()
+        preview = self.run_body("load_shell_companion && logged_out_session_leftovers").stdout.strip().split(", ")
+        self.assertCountEqual(preview, ["~/.claude/" + name for name in directories + files])
+        self.assertEqual(self.snapshot(), before)
+        result = self.run_body(r"""
+rm() {
+    if [ "$2" = "$ACTIVE_FILE" ]; then unset -f rm; return 1; fi
+    command rm "$@"
+}
+main new
+""", success=False)
+        self.assertIn("history restored", result.stderr)
+        self.assertEqual({p: v[0] for p, v in self.snapshot().items()}, {p: v[0] for p, v in before.items()})
+        self.run_body("main new")
+        for name in directories + files:
+            self.assertFalse((root / name).exists(), name)
+        for name in keep:
+            self.assertEqual((root / name).read_text(), name)
+        clean = json.loads(self.config.read_text())
+        self.assertNotIn("sonnet46PickMoveDone", clean)
+        self.assertEqual(clean["settings"], {"keep": True})
+
     def test_full_cleanup_whitelist_preserves_saved_and_shared_assets(self):
         self.accounts.mkdir(parents=True)
         self.config.write_text(json.dumps({"userID": "unsaved", "oauthAccount": {"emailAddress": "discard"},
@@ -1529,8 +1570,10 @@ main new
         outside = self.fixture.fixture / "outside"
         outside.mkdir()
         (outside / "keep").write_text("never touch")
-        for name in ("sessions", "plugins", "feedback"):
+        for name in ("sessions", "plugins", "feedback", "skills", "cache", "cc-plugin-buddy", "state",
+                     "skills/synced", "state/lower-auto-showings-0123456789abcdef.json"):
             target = self.home / ".claude" / name
+            target.parent.mkdir(exist_ok=True)
             target.symlink_to(outside, target_is_directory=True)
             before = self.snapshot()
             self.run_body("main new", success=False)

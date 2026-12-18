@@ -82,7 +82,7 @@ ACCOUNT_KEYS='[
     "projects", "githubRepoPaths", "replBridgePlaceholders",
     "cachedFeatureFlags", "cachedFeatureFlagsAt", "firstStartVersion",
     "autoDefaultNoticeOnAccount", "subscriptionNoticeCount", "overageCreditUpsellSeenCount",
-    "hasVisitedExtraUsage", "hasVisitedPasses", "fotwUpsellFulfilled", "fable51OrgPickMoveDone",
+    "hasVisitedExtraUsage", "hasVisitedPasses", "fotwUpsellFulfilled", "fable51OrgPickMoveDone", "sonnet46PickMoveDone",
     "autoModeClassifierBillingNoticeAcknowledgedAt", "trainingConsentSettledAt", "managedSettingsNoticeSeenOrg",
     "fullscreenUpsellSeenCount", "hasSeenAutoDefaultNotice", "hasSeenAutoDefaultNudge",
     "hasUsedStash", "hasUsedRemoteControl", "hasUsedAgentsFleet", "hasOpenedAgentsView",
@@ -112,8 +112,7 @@ DROPPED_KEYS='[
 ]'
 
 # Files and folders cccleaner wipes; they are moved in and out with the account (<backup name>|<path>)
-# ~/.claude/cache is deliberately absent: its changelog, model catalog and closed-issue list
-# are account-neutral and rebuild themselves, so they stay shared and are never archived.
+# Cache files are never archived. new clears cache/model-catalog separately.
 ACCOUNT_PATHS=(
     "backups|$CONFIG_DIR/backups"
     "debug|$CONFIG_DIR/debug"
@@ -1044,7 +1043,7 @@ reset_account_state() {
             .githubRepoPaths, .replBridgePlaceholders,
             .cachedFeatureFlags, .cachedFeatureFlagsAt, .firstStartVersion,
             .autoDefaultNoticeOnAccount, .subscriptionNoticeCount, .overageCreditUpsellSeenCount,
-            .hasVisitedExtraUsage, .hasVisitedPasses, .fotwUpsellFulfilled, .fable51OrgPickMoveDone,
+            .hasVisitedExtraUsage, .hasVisitedPasses, .fotwUpsellFulfilled, .fable51OrgPickMoveDone, .sonnet46PickMoveDone,
             .autoModeClassifierBillingNoticeAcknowledgedAt, .trainingConsentSettledAt, .managedSettingsNoticeSeenOrg,
             .fullscreenUpsellSeenCount, .hasSeenAutoDefaultNotice, .hasSeenAutoDefaultNudge,
             .hasUsedStash, .hasUsedRemoteControl, .hasUsedAgentsFleet, .hasOpenedAgentsView,
@@ -2573,8 +2572,24 @@ cleanup_session_preflight() {
     }
     for entry in "${ACCOUNT_PATHS[@]}"; do cleanup_paths+=("${entry#*|}"); done
     # ide/ holds live IDE discovery locks, not account data; it is never cleared here.
-    for entry in daemon jobs remote-settings.json policy-limits.json policy-limits.json.stamp.json plugins/plugin-directory-cache-v2.json plugins/plugin-catalog-cache.json; do
+    for entry in daemon jobs remote-settings.json remote-settings.json.signature.json remote-settings.json.synced-at \
+        policy-limits.json policy-limits.json.stamp.json policy-limits.json.signature.json \
+        plugins/plugin-directory-cache-v2.json plugins/plugin-catalog-cache.json \
+        skills/synced plugins/synced cache/model-catalog cc-plugin-buddy/buddies.json; do
         cleanup_paths+=("$CONFIG_DIR/$entry")
+    done
+    # Check the parent before expanding the glob, even if no files match.
+    _ccacc_shell_path "$CONFIG_DIR/state" dir || {
+        echo "Error: Unsafe cleanup path; cleanup incomplete: $CONFIG_DIR/state" >&2; return 1;
+    }
+    for path in "$CONFIG_DIR/state"/lower-auto-showings-*.json; do
+        label=${path##*/}
+        if [[ "$label" =~ ^lower-auto-showings-[[:xdigit:]]{16}\.json$ ]]; then
+            _ccacc_shell_path "$path" file || {
+                echo "Error: Unsafe cleanup path; cleanup incomplete: $path" >&2; return 1;
+            }
+            cleanup_paths+=("$path")
+        fi
     done
     _ccacc_shell_path "$HOME/.claude_backups" dir || {
         echo "Error: Unsafe recovery backup directory; cleanup incomplete" >&2; return 1;

@@ -336,15 +336,27 @@ projects/  sessions/  session-env/  shell-snapshots/  statsig/  tasks/
 telemetry/  todos/  stats-cache.json  history.jsonl  gh-pr-status-cache.json
 ```
 
-`~/.claude/cache` stays shared and is never archived: its changelog, model catalog
-and closed-issue list do not belong to an account and rebuild themselves.
-
 It also includes `~/Library/Caches/claude-cli-nodejs`. `feedback/drafts` is stored
 under the stash label `feedback-drafts`; the external CLI cache uses
 `cli-nodejs-cache`. `new` additionally clears bounded `daemon`, `jobs`,
 remote/policy cache files, plugin directory/catalog caches and recognized
 timestamped cleaner recovery copies. Those extra runtime paths are not part of
 the account archive.
+
+The same cleanup runs when you confirm discarding a logged-out session in `use`.
+It also removes the following paths under `~/.claude`:
+
+- `skills/synced` and `plugins/synced`. Local skills and plugins outside these
+  directories stay in place.
+- `cache/model-catalog` and `cc-plugin-buddy/buddies.json`. The rest of
+  `cache` stays shared. No part of it is archived.
+- `state/lower-auto-showings-<16 hex digits>.json`. Other state files stay in place.
+- `policy-limits.json.signature.json`, `remote-settings.json.signature.json`
+  and `remote-settings.json.synced-at`.
+
+`new` deletes `sonnet46PickMoveDone` from the live configuration. Like
+`fable51OrgPickMoveDone`, it follows the profile on save and switch because
+the migration flag may depend on the account.
 
 Some `~/.claude.json` keys hold one entry per account or organization Claude Code
 has seen on this computer, linking the accounts to each other: `knownAccounts`

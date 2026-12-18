@@ -343,15 +343,29 @@ remote/policy cache files, plugin directory/catalog caches and recognized
 timestamped cleaner recovery copies. Those extra runtime paths are not part of
 the account archive.
 
+Every successful `use` (including selecting the active profile again) and `new`
+deletes `~/.claude/skills/.trash`, `~/.claude/skills/synced` and any legacy synced copy at
+`~/.claude/accounts/.switch-data/skills/synced`. ccacc never saves or restores
+synced skills. Cancelling leaves these directories untouched. Local skills stay
+in place.
+
+When switching to a different saved profile (including from a logged-out session)
+or running `new`, ccacc also [turns off skill sync](https://code.claude.com/docs/en/skills#turn-off-skill-sync)
+by setting the top-level `syncClaudeAiSkills` to `false` in `~/.claude/settings.json`.
+It preserves other settings, creates the file if missing and skips writing if
+the flag is already false. A symlink or invalid JSON object blocks the operation.
+Selecting the active profile again leaves this setting unchanged.
+
 Every actual `use` switch clears `policy-limits.json`, its `.stamp.json` and
 `.signature.json` files, `remote-settings.json`, its `.signature.json` and
-`.synced-at` files, and `cache/model-catalog`. Claude Code can rebuild these.
+`.synced-at` files, `cache/model-catalog`, `cache/my-closed-issues.json` and
+`mcp-needs-auth-cache.json`. Claude Code can rebuild these.
 
 For data that can contain several accounts at once, `use` keeps a private store
 under `~/.claude/accounts/.switch-data`. It restores only entries matching the
 selected profile's saved identifiers, even on the first switch:
 
-- In `skills/synced` and `plugins/synced`, the matching
+- In `plugins/synced`, the matching
   `<organizationUuid>_<accountUuid>` directory and its `.bucket-<organizationUuid>_<accountUuid>` marker.
 - In `cc-plugin-buddy/buddies.json`, entries keyed by the account UUID in the
   `accounts` and `hints` maps.
@@ -359,12 +373,12 @@ selected profile's saved identifiers, even on the first switch:
   matches the first 16 hex digits of SHA-256 of the account UUID.
 
 Unmatched data stays in the store. Profiles with the same identifiers share
-those entries. Local skills and plugins, other state files and settings stay
+those entries. Local skills and plugins, other state files and unrelated settings stay
 in place. Cancelling or choosing the active profile leaves these paths alone.
 
 A logged-out `use` keeps this separation even when you confirm discarding
-other leftovers. Explicit `new` clears the live synced directories, Buddy file,
-matching 16-digit state files and caches above. It leaves the private store alone.
+other leftovers. Explicit `new` clears the live synced plugins, Buddy file,
+matching 16-digit state files and caches above. It preserves everything else in the private store.
 
 `new` deletes `sonnet46PickMoveDone` from the live configuration. Like
 `fable51OrgPickMoveDone`, it follows the profile on save and switch because
@@ -395,7 +409,7 @@ MCP OAuth stays shared: new login backups hold only `claudeAiOauth`, and unrelat
 credential fields are never restored from them. A backup written by an older ccacc
 that still carries `mcpOAuth` writes those entries back on restore, replacing live
 entries for the same server while keeping live entries the backup does not know
-about. Shared device keys, shared MCP configuration, settings, skills,
+about. Shared device keys, shared MCP configuration, unrelated settings, local skills,
 installed plugins, knowledge, shell hooks and Claude Desktop data remain in place.
 Meaningful project MCP definitions/selections survive `new`, including explicit
 `false`. Suffixed Keychain items, other Claude config directories and Cowork device

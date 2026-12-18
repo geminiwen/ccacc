@@ -192,7 +192,7 @@ main new
         projects = self.home / ".claude/projects"
         projects.mkdir()
         (projects / "history.json").write_text("fixture history")
-        (self.home / ".claude/settings.json").write_text("shared settings")
+        (self.home / ".claude/settings.json").write_text('{"shared": {"keep": true}, "syncClaudeAiSkills": true}')
 
     def seed_sessions(self):
         sessions = self.home / ".claude/sessions"
@@ -271,7 +271,8 @@ mv "$HOME/logged-in.json" "$HOME/.claude.json"
         self.assertEqual((self.accounts / "kept.surge").read_bytes(), policies)
         self.assertEqual(self.fixture.cli("timezone", "kept").stdout, "UTC\n")
         self.assertEqual(self.fixture.cli("timezone", success=False).returncode, 3)
-        self.assertEqual((self.home / ".claude/settings.json").read_text(), "shared settings")
+        self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text()),
+                         {"shared": {"keep": True}, "syncClaudeAiSkills": False})
         self.assertEqual(json.loads(self.config.read_text())["mcpServers"], {"shared": {}})
         operations = self.operations()
         self.assertLess(operations.index("stop"), operations.index("write"))
@@ -1464,27 +1465,42 @@ main new
             state.mkdir(exist_ok=True)
             suffix = hashlib.sha256(name.encode()).hexdigest()[:16]
             (state / f"lower-auto-showings-{suffix}.json").write_text(name)
+        (root / "skills/.trash").mkdir()
+        (root / "skills/.trash/item").write_text("remove")
+        (root / "plugins/.trash").mkdir()
+        (root / "plugins/.trash/item").write_text("keep")
         for local in ("state/lower-auto-showings-short.json", "skills/local", "plugins/local"):
             (root / local).write_text("shared")
 
     def assert_isolated(self, name):
         root = self.home / ".claude"
+        folder = root / "plugins/synced"
+        self.assertEqual({p.name for p in folder.iterdir()}, {f"org_{name}", f".bucket-org_{name}"})
+        self.assertEqual((folder / f"org_{name}/item").read_text(), name)
+        self.assertFalse((root / "skills/synced").exists())
+        self.assertFalse((root / "skills/.trash").exists())
+        self.assertEqual((root / "plugins/.trash/item").read_text(), "keep")
+        self.assertFalse((self.accounts / ".switch-data/skills/synced").exists())
         for kind in ("skills", "plugins"):
-            folder = root / kind / "synced"
-            self.assertEqual({p.name for p in folder.iterdir()}, {f"org_{name}", f".bucket-org_{name}"})
-            self.assertEqual((folder / f"org_{name}/item").read_text(), name)
             self.assertEqual((root / kind / "local").read_text(), "shared")
         self.assertEqual({p.read_text() for p in (root / "state").iterdir()}, {name, "shared"})
         self.assertEqual(json.loads((root / "cc-plugin-buddy/buddies.json").read_text()),
                          {key: {name: key + name} for key in ("accounts", "hints")})
-        self.assertEqual((root / "settings.json").read_text(), "shared settings")
-        self.assertEqual((self.accounts / ".switch-data/skills/synced/org_unknown/item").read_text(), "unknown")
+        self.assertEqual(json.loads((root / "settings.json").read_text()),
+                         {"shared": {"keep": True}, "syncClaudeAiSkills": False})
+        self.assertEqual((self.accounts / ".switch-data/plugins/synced/org_unknown/item").read_text(), "unknown")
 
     def test_use_mixed_sync_roundtrip(self):
         self.switch_profiles()
         self.mixed_data()
         root = self.home / ".claude"
-        caches = ("policy-limits.json", "policy-limits.json.stamp.json", "policy-limits.json.signature.json",
+        legacy = self.accounts / ".switch-data/skills/synced/org_other"
+        legacy.mkdir(parents=True)
+        (legacy / "item").write_text("legacy")
+        (root / "cache").mkdir(exist_ok=True)
+        (root / "cache/keep").write_text("keep")
+        (root / "mcp-protocol-discovery.json").write_text("keep")
+        caches = ("cache/my-closed-issues.json", "mcp-needs-auth-cache.json", "policy-limits.json", "policy-limits.json.stamp.json", "policy-limits.json.signature.json",
                   "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at")
         for name in ("other", "kept"):
             for path in caches:
@@ -1493,6 +1509,8 @@ main new
             (root / "cache/model-catalog/item").write_text("old")
             self.run_body(f"main use {name} --no-yolo")
             self.assert_isolated(name)
+            self.assertEqual((root / "cache/keep").read_text(), "keep")
+            self.assertEqual((root / "mcp-protocol-discovery.json").read_text(), "keep")
             for path in caches + ("cache/model-catalog",):
                 self.assertFalse((root / path).exists())
 
@@ -1532,21 +1550,90 @@ main new
         self.run_body("main use other --no-yolo")
         self.assert_isolated("other")
 
-    def test_use_same_and_cancel_leave_mixed_data_in_place(self):
+    def test_skill_sync_creation_and_no_rewrite(self):
+        self.switch_profiles()
+        settings = self.home / ".claude/settings.json"
+        settings.unlink()
+        self.run_body("main use other --no-yolo")
+        self.assertEqual(json.loads(settings.read_text()), {"syncClaudeAiSkills": False})
+        settings.write_text('{"syncClaudeAiSkills":false, "keep":[1]}')
+        before = settings.stat()
+        self.run_body("main use kept --no-yolo && main new")
+        self.assertEqual(settings.stat().st_ino, before.st_ino)
+        self.assertEqual(settings.stat().st_mtime_ns, before.st_mtime_ns)
+        settings.write_text('{"syncClaudeAiSkills":"false"}')
+        self.run_body("main use kept --no-yolo")
+        self.assertIs(json.loads(settings.read_text())["syncClaudeAiSkills"], False)
+
+    def test_skill_sync_invalid_settings_and_links_block_before_stop(self):
+        self.switch_profiles()
+        settings = self.home / ".claude/settings.json"
+        legacy = self.accounts / ".switch-data/skills/synced"
+        legacy.mkdir(parents=True)
+        (legacy / "item").write_text("keep")
+        for content in ("", "[]", "{} {}", "{broken", None):
+            if content is None:
+                settings.unlink()
+                settings.symlink_to(self.config)
+            else:
+                settings.write_text(content)
+            before = self.snapshot()
+            for command in ("main use other --no-yolo", "main new"):
+                self.run_body(command, success=False)
+                self.assertEqual(self.snapshot(), before)
+                self.assertNotIn("stop", self.operations())
+
+    def test_new_cancel_and_failed_reset_keep_skill_settings(self):
+        self.switch_profiles()
+        self.mixed_data()
+        settings = self.home / ".claude/settings.json"
+        before = self.snapshot()
+        self.run_body("confirm_close_claude() { return 1; }; main new", success=False)
+        self.assertEqual(self.snapshot(), before)
+        original = settings.read_bytes()
+        self.run_body("reset_account_state() { return 1; }; main new", success=False)
+        self.assertEqual(settings.read_bytes(), original)
+        self.assertTrue((self.home / ".claude/skills/synced/org_kept/item").exists())
+
+    def test_unsafe_legacy_skills_block_reselect_switch_and_new(self):
+        self.switch_profiles()
+        self.mixed_data()
+        legacy = self.accounts / ".switch-data/skills/synced"
+        legacy.parent.mkdir(parents=True)
+        legacy.symlink_to(self.home / ".claude/skills/synced")
+        before = self.snapshot()
+        for command in ("main use kept --no-yolo", "main use other --no-yolo", "main new"):
+            self.run_body(command, success=False)
+            self.assertEqual(self.snapshot(), before)
+            self.assertNotIn("stop", self.operations())
+
+    def test_use_same_and_cancel_leave_other_mixed_data_in_place(self):
         self.switch_profiles()
         self.mixed_data()
         cache = self.home / ".claude/policy-limits.json"
         cache.write_text("keep")
         self.run_body("main use kept --no-yolo")
         self.assertEqual(cache.read_text(), "keep")
+        skills = self.home / ".claude/skills/synced"
+        self.assertFalse(skills.exists())
+        self.assertFalse((skills.parent / ".trash").exists())
+        self.assertTrue(json.loads((self.home / ".claude/settings.json").read_text())["syncClaudeAiSkills"])
         self.assertFalse((self.accounts / ".switch-data").exists())
+        legacy = self.accounts / ".switch-data/skills/synced"
+        legacy.mkdir(parents=True)
+        (legacy / "item").write_text("legacy")
+        self.run_body("main use kept --no-yolo")
+        self.assertFalse(legacy.exists())
+        skills.mkdir()
+        (skills / "item").write_text("keep")
         before = self.snapshot()
         self.run_body("confirm_close_claude() { return 1; }; main use other --no-yolo", success=False)
         self.assertEqual(self.snapshot(), before)
 
     def test_use_rejects_links_before_stop_or_backup(self):
         self.switch_profiles()
-        for rel in ("skills", "plugins/synced", "skills/synced/org_kept/link", "cache/model-catalog",
+        for rel in ("skills", "skills/.trash", "cache/my-closed-issues.json", "mcp-needs-auth-cache.json",
+                    "plugins/synced", "skills/synced/org_kept/link", "cache/model-catalog",
                     "policy-limits.json", "state/lower-auto-showings-0123456789abcdef.json",
                     "cc-plugin-buddy/buddies.json", "accounts/.switch-data/skills"):
             link = self.home / ".claude" / rel
@@ -1562,13 +1649,17 @@ main new
         self.accounts.mkdir(parents=True)
         self.config.write_text(json.dumps({"sonnet46PickMoveDone": True, "settings": {"keep": True}}))
         root = self.home / ".claude"
-        directories = ("skills/synced", "plugins/synced", "cache/model-catalog")
-        files = ("cc-plugin-buddy/buddies.json", "policy-limits.json.signature.json",
+        directories = ("skills/.trash", "accounts/.switch-data/skills/synced", "skills/synced",
+                       "plugins/synced", "cache/model-catalog")
+        files = ("cache/my-closed-issues.json", "mcp-needs-auth-cache.json", "cc-plugin-buddy/buddies.json",
+                 "policy-limits.json.signature.json",
                  "remote-settings.json.signature.json", "remote-settings.json.synced-at",
                  "state/lower-auto-showings-0123456789abcdef.json",
                  "state/lower-auto-showings-FEDCBA9876543210.json")
-        keep = ("skills/local/SKILL.md", "plugins/local/plugin.json", "cache/changelog.md",
-                "cc-plugin-buddy/local.json", "accounts/saved.json", "settings.json",
+        keep = ("plugins/.trash/item", "mcp-protocol-discovery.json", "skills/local/SKILL.md",
+                "plugins/local/plugin.json", "cache/changelog.md",
+                "cc-plugin-buddy/local.json", "accounts/saved.json", "accounts/.switch-data/skills/local",
+                "accounts/.switch-data/plugins/synced/item",
                 "state/lower-auto-showings-0123456789abcde.json",
                 "state/lower-auto-showings-0123456789abcdef0.json",
                 "state/lower-auto-showings-0123456789abcdeg.json",
@@ -1591,6 +1682,7 @@ main new
         self.assertIn("history restored", result.stderr)
         self.assertEqual({p: v[0] for p, v in self.snapshot().items()}, {p: v[0] for p, v in before.items()})
         self.run_body("main new")
+        self.assertEqual(json.loads((root / "settings.json").read_text()), {"syncClaudeAiSkills": False})
         for name in directories + files:
             self.assertFalse((root / name).exists(), name)
         for name in keep:
@@ -1622,7 +1714,8 @@ main new
                      "accounts/.timezones/saved", "accounts/.aliases/saved.json", "accounts/.check.enc"):
             path = self.home / ".claude" / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("preserve fixture shared/profile asset")
+            path.write_text('{"syncClaudeAiSkills": false}' if name == "settings.json"
+                            else "preserve fixture shared/profile asset")
             preserved[path] = path.read_bytes()
         other = self.home / "other-config/.credentials.json"
         other.parent.mkdir()

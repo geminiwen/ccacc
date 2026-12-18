@@ -186,6 +186,13 @@ Commands:
   help                  Show this help message
   -v, --version         Show version information
 
+Both use (even the active account) and new delete ~/.claude/skills/synced,
+~/.claude/skills/.trash and ~/.claude/accounts/.switch-data/skills/synced.
+Switching accounts and new clear cache/my-closed-issues.json and
+mcp-needs-auth-cache.json under ~/.claude.
+Switching accounts and new also set syncClaudeAiSkills to false in
+~/.claude/settings.json. Selecting the active account leaves settings alone.
+
 Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
 and also turns YOLO on after 'new' and 'save'.
 
@@ -2145,11 +2152,58 @@ pick_saved_account() (
 # No ownership is inferred from .active or from a profile's display name.
 SWITCH_STORE="$ACCOUNTS_DIR/.switch-data"
 SWITCH_CACHES=(policy-limits.json policy-limits.json.stamp.json policy-limits.json.signature.json
-    remote-settings.json remote-settings.json.signature.json remote-settings.json.synced-at cache/model-catalog)
-SWITCH_SYNC=(skills/synced plugins/synced)
+    remote-settings.json remote-settings.json.signature.json remote-settings.json.synced-at cache/model-catalog
+    cache/my-closed-issues.json mcp-needs-auth-cache.json)
+SKILL_CLEANUP_PATHS=("$CONFIG_DIR/skills/.trash" "$CONFIG_DIR/skills/synced" "$SWITCH_STORE/skills/synced")
+SWITCH_SYNC=(plugins/synced)
 SWITCH_BUDDY=cc-plugin-buddy/buddies.json
 
+# Validate before prompts and re-read after Claude stops. Only replace the
+# settings file when the top-level flag actually needs changing.
+skill_sync_settings() (
+    local file="$CONFIG_DIR/settings.json" temp
+    _ccacc_shell_path "$file" file || return 1
+    if [ -f "$file" ]; then
+        jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null || return 1
+        if jq -e '.syncClaudeAiSkills == false' "$file" >/dev/null; then return 0; fi
+    fi
+    cleanup_parent_is_writable "$file" || return 1
+    [ "$1" = apply ] || return 0
+    umask 077
+    temp=$(mktemp "$CONFIG_DIR/.settings.XXXXXXXX") || return 1
+    trap 'rm -f "$temp"' EXIT
+    if [ -f "$file" ]; then
+        jq '.syncClaudeAiSkills = false' "$file" > "$temp" || return 1
+    else
+        printf '%s\n' '{"syncClaudeAiSkills":false}' > "$temp" || return 1
+    fi
+    mv -f "$temp" "$file"
+)
+
+check_skill_sync_settings() {
+    skill_sync_settings check || {
+        echo "Error: Cannot safely update $CONFIG_DIR/settings.json; expected a JSON object in a regular file" >&2
+        return 1
+    }
+}
+
+# Only the live skills trash and synced copies (including legacy storage).
+skill_paths_safe() {
+    local path found
+    for path in "${SKILL_CLEANUP_PATHS[@]}"; do
+        _ccacc_shell_path "$path" dir && cleanup_parent_is_writable "$path" || return 1
+        [ -d "$path" ] || continue
+        [ -r "$path" ] && [ -w "$path" ] && [ -x "$path" ] || return 1
+        found=$(find "$path" ! -type d ! -type f -print) && [ -z "$found" ] || return 1
+    done
+}
+
+clear_skill_paths() {
+    skill_paths_safe && rm -rf "${SKILL_CLEANUP_PATHS[@]}"
+}
+
 switch_paths_safe() {
+    skill_paths_safe || return 1
     local root entry path kind found
     [ ! -d "$CONFIG_DIR/state" ] && [ ! -d "$SWITCH_STORE/state" ] || command -v shasum >/dev/null || return 1
     for entry in "${SWITCH_CACHES[@]}"; do
@@ -2320,9 +2374,12 @@ use_command() (
     }
     check_ready || return 1
     active=$(active_account)
-    if [ "$active" != "$name" ]; then
-        switch_paths_safe || { echo "Error: Unsafe account data path; account unchanged" >&2; return 1; }
-    fi
+    if [ "$active" = "$name" ]; then
+        skill_paths_safe
+    else
+        check_skill_sync_settings || return 1
+        switch_paths_safe
+    fi || { echo "Error: Unsafe account data path; account unchanged" >&2; return 1; }
     if [ "$active" != "$name" ] && [ -z "$active" ] && ! clean_unnamed_session; then
         # Launching Claude after 'new' and quitting at its login screen leaves
         # files that belong to no account. Only that safe logged-out state may
@@ -2374,10 +2431,11 @@ use_command() (
     if [ "$active" = "$name" ]; then
         mv -f "$staged_mode" "$LAUNCH_MODE_FILE" || return 1
         rm -f "$UNNAMED_SESSION_FILE" || return 1
-        ok "${name} is already active"
         record_weekly_reset "$name"
         # Re-apply the saved Surge policies, undoing manual changes in Surge.
         apply_surge "$name" || return 1
+        clear_skill_paths || return 1
+        ok "${name} is already active"
         return 0
     fi
     if [ -n "$close_claude" ]; then
@@ -2393,6 +2451,7 @@ use_command() (
     switch_paths_safe || return 1
     note_device_keys
     if [ -n "$active" ]; then backup_active || return 1; fi
+    check_skill_sync_settings || return 1
     load_account "$name" || return 1
     switch_account_data "$ACCOUNTS_DIR/$name.json" || return 1
     if [ -n "$active" ]; then
@@ -2405,6 +2464,8 @@ use_command() (
     apply_surge "$name" || return 1
     mv -f "$staged_mode" "$LAUNCH_MODE_FILE" || return 1
     rm -f "$UNNAMED_SESSION_FILE" || return 1
+    skill_sync_settings apply || return 1
+    clear_skill_paths || return 1
     ok "Switched to ${name} ($(current_email))"
 )
 
@@ -2702,11 +2763,16 @@ cleanup_session_preflight() {
     }
     for entry in "${ACCOUNT_PATHS[@]}"; do cleanup_paths+=("${entry#*|}"); done
     # ide/ holds live IDE discovery locks, not account data; it is never cleared here.
+    for entry in cache/my-closed-issues.json mcp-needs-auth-cache.json; do
+        _ccacc_shell_path "$CONFIG_DIR/$entry" file || return 1
+    done
     for entry in daemon jobs "${SWITCH_CACHES[@]}" plugins/plugin-directory-cache-v2.json plugins/plugin-catalog-cache.json; do
         cleanup_paths+=("$CONFIG_DIR/$entry")
     done
-    # Explicit new clears live data. A use discard leaves it for the switch.
+    # Stage skill directories for rollback on new. A use discard defers deletion.
     if [ "${1:-}" != use ]; then
+        skill_paths_safe || { echo "Error: Unsafe skill cleanup path; cleanup incomplete" >&2; return 1; }
+        cleanup_paths+=("${SKILL_CLEANUP_PATHS[@]}")
         for entry in "${SWITCH_SYNC[@]}" "$SWITCH_BUDDY"; do cleanup_paths+=("$CONFIG_DIR/$entry"); done
     fi
     # Check the parent before expanding the glob, even if no files match.
@@ -2785,6 +2851,7 @@ cleanup_session_commit() {
     cleanup_stop_processes && cleanup_runtime_is_safe || {
         echo "Error: Live or unverifiable processes/runtime owners; cleanup incomplete" >&2; return 1;
     }
+    check_skill_sync_settings && skill_paths_safe || return 1
     # use discards only a logged-out session. A login completed while Claude was
     # still running is never thrown away; it must be saved instead.
     if [ "$command" = use ] && ! unnamed_session_is_logged_out; then
@@ -2935,8 +3002,10 @@ new_command() {
             case "$confirmation" in y|Y|yes) ;; *) echo "Cleanup cancelled; run '$SCRIPT_NAME save <name>' first." >&2; return 1 ;; esac ;;
     esac
     selected_zone=$(choose_timezone 'unnamed session' optional) || return 1
-    cleanup_session_preflight || return 1
+    check_skill_sync_settings && cleanup_session_preflight || return 1
     cleanup_session_commit new || return 1
+    # Failed cleanup must leave even a missing settings file untouched.
+    skill_sync_settings apply || return 1
     ok "Cleaned current account; started an unnamed, logged-out Claude session"
     if find_surge; then
         echo -e "${YELLOW}Note: switch Surge to the right profile for the new account before logging in${NC}"

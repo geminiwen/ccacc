@@ -288,6 +288,16 @@ or a command that cannot start only prints a warning naming the command and the
 exit code or timeout; `use` still exits 0, because the account did switch. Exit
 code 2 means nothing special. Interrupting `use` (Ctrl-C) while hooks run stops them.
 
+Hooks must not be interactive. Each hook runs in its own process group, so a hook
+that reads the terminal (reading `/dev/tty`, a full-screen program, a password
+prompt) is stopped by the system and only ends at its timeout (600 seconds by
+default).
+
+A hook that starts a long-running background process must redirect that
+process's output, e.g. `my-daemon >/dev/null 2>&1 &`. Otherwise a caller that
+reads ccacc's stderr through a pipe (a script, Orca) keeps waiting until that
+background process exits. In a terminal this does not block.
+
 `use` checks this setting before any picker or change: if `hooks` has any other
 shape (an event other than `PostUse`, a handler type other than `command`, an
 unknown key, a wrong type or a timeout that is not a positive whole number), it

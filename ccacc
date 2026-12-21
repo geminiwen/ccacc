@@ -2149,6 +2149,8 @@ skill_paths_safe() {
         [ -d "$path" ] || continue
         [ -r "$path" ] && [ -w "$path" ] && [ -x "$path" ] || return 1
         found=$(find "$path" ! -type d ! -type f -print) && [ -z "$found" ] || return 1
+        # rm -rf needs every folder inside to be ours and rwx; refuse before any change.
+        found=$(find "$path" -type d \( ! -user "$(id -u)" -o ! -perm -0700 \) -print) && [ -z "$found" ] || return 1
     done
 }
 

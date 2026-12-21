@@ -1588,6 +1588,27 @@ main new
                 self.assertEqual(self.snapshot(), before)
                 self.assertNotIn("stop", self.operations())
 
+    def test_read_only_synced_plugin_folder_blocks_before_stop(self):
+        # rm -rf cannot empty a 0555 folder: use and new must refuse before any change.
+        self.switch_profiles()
+        self.mixed_data()
+        locked = self.home / ".claude/plugins/synced/org_kept/locked"
+        locked.mkdir()
+        (locked / "item").write_text("downloaded")
+        locked.chmod(0o555)
+        self.addCleanup(locked.chmod, 0o755)
+        before = self.snapshot()
+        for command, message in (("main use other --no-yolo", "Unsafe account data path; account unchanged"),
+                                 ("main use kept --no-yolo", "Unsafe account data path; account unchanged"),
+                                 ("main new", "Unsafe skill cleanup path")):
+            with self.subTest(command=command):
+                result = self.run_body(command, success=False)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertNotIn("stop", self.operations())
+                self.assertEqual(self.active.read_text(), "kept\n")
+                self.assertFalse((self.accounts / ".cleanup-recovery").exists())
+
     def test_new_cancel_and_failed_reset_keep_skill_settings(self):
         self.switch_profiles()
         self.mixed_data()

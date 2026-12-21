@@ -191,6 +191,8 @@ Switching accounts and new also set syncClaudeAiSkills and syncClaudeAiPlugins t
 
 Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
 and also turns YOLO on after 'new' and 'save'.
+"hooks": {"PostUse": [...]} runs your commands after use switches accounts
+(same shape as Claude Code's hooks; see the README).
 
 EOF
 }
@@ -1887,6 +1889,146 @@ read_always_yolo() {
     return 1
 }
 
+# Print the PostUse hook groups of the settings file as one compact JSON array,
+# normalised to [{"matcher": "...", "hooks": [{"command": "...", "timeout": "N"}]}];
+# [] without a file or hooks. Same shape as Claude Code's hooks setting. Only use
+# reads this (after read_always_yolo accepted the file): anything unexpected in
+# the hooks shape, including unknown keys, is an error so a typo never silently
+# disables or changes a hook.
+read_post_use_hooks() {
+    local result
+    if [ ! -e "$SETTINGS_FILE" ] && [ ! -L "$SETTINGS_FILE" ]; then
+        printf '[]\n'
+        return 0
+    fi
+    result=$(jq -sc '
+        def fail($why): {error: $why};
+        def is_int: type == "number" and . == floor;
+        def handler($where):
+            if type != "object" then fail("\($where) must be an object")
+            elif (keys - ["type", "command", "timeout"]) != [] then
+                fail("\($where) has unknown key \((keys - ["type", "command", "timeout"])[0] | tojson)")
+            elif .type != "command" then fail("\($where).type must be \"command\"")
+            elif (.command | type) != "string" or .command == "" then
+                fail("\($where).command must be a non-empty string")
+            elif has("timeout") and ((.timeout | is_int | not) or .timeout <= 0) then
+                fail("\($where).timeout must be a positive whole number of seconds")
+            else {command, timeout: ((.timeout // 600) | floor | tostring)} end;
+        def group($where):
+            if type != "object" then fail("\($where) must be an object")
+            elif (keys - ["matcher", "hooks"]) != [] then
+                fail("\($where) has unknown key \((keys - ["matcher", "hooks"])[0] | tojson)")
+            elif has("matcher") and (.matcher | type) != "string" then
+                fail("\($where).matcher must be a string")
+            elif (.hooks | type) != "array" then fail("\($where).hooks must be an array")
+            else (.matcher // "") as $matcher
+                | [.hooks | to_entries[] | .key as $index | .value | handler("\($where).hooks[\($index)]")] as $handlers
+                | ([$handlers[] | select(has("error"))] | first) // {matcher: $matcher, hooks: $handlers}
+            end;
+        .[0] as $settings
+        | if ($settings | has("hooks") | not) then []
+          elif ($settings.hooks | type) != "object" then fail("hooks must be an object")
+          elif ($settings.hooks | keys - ["PostUse"]) != [] then
+              fail("hooks has unknown event \(($settings.hooks | keys - ["PostUse"])[0] | tojson); expected PostUse")
+          elif ($settings.hooks | has("PostUse") | not) then []
+          elif ($settings.hooks.PostUse | type) != "array" then fail("hooks.PostUse must be an array")
+          else [$settings.hooks.PostUse | to_entries[] | .key as $index | .value | group("hooks.PostUse[\($index)]")] as $groups
+              | ([$groups[] | select(has("error"))] | first) // $groups
+          end' "$SETTINGS_FILE" 2>/dev/null) || result='{"error":"the file cannot be read as one JSON object"}'
+    case "$result" in
+        '{"error":'*)
+            echo "Error: Invalid PostUse hooks in $SETTINGS_FILE: $(jq -r '.error' <<< "$result"); account unchanged" >&2
+            return 1 ;;
+    esac
+    printf '%s\n' "$result"
+}
+
+# Run one PostUse handler (timeout, command, JSON input, timeout marker path) and
+# wait for it. The command gets its own process group (job control is on only
+# while it starts), so a timeout stops its whole tree: TERM, up to 2 seconds'
+# grace, then KILL. A watchdog does the timing, because Bash 3.2 has no 'wait -n'
+# and macOS no timeout command. Hook output goes to stderr; failures only warn.
+run_post_use_handler() {
+    local timeout="$1" command="$2" payload="$3" marker="$4" hook watchdog status
+    set -m
+    sh -c "$command" <<< "$payload" >&2 &
+    hook=$!
+    set +m
+    (
+        trap 'kill "$sleeper" 2>/dev/null; exit 1' TERM
+        sleep "$timeout" & sleeper=$!
+        # A timeout sleep cannot handle means no time limit.
+        wait "$sleeper" || exit 1
+        # Committed: ignore the supervisor's TERM until the hook is stopped.
+        trap '' TERM
+        : > "$marker" 2>/dev/null || :
+        kill -TERM -- "-$hook" 2>/dev/null || exit 0
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 -- "-$hook" 2>/dev/null || exit 0
+            sleep 0.2
+        done
+        kill -KILL -- "-$hook" 2>/dev/null || :
+        exit 0
+    ) < /dev/null > /dev/null 2>&1 &
+    watchdog=$!
+    # Interrupted: stop this hook's tree and the watchdog, then leave.
+    trap 'kill -KILL -- "-$hook" 2>/dev/null; kill "$watchdog" 2>/dev/null; exit 1' TERM
+    status=0
+    wait "$hook" 2>/dev/null || status=$?
+    kill "$watchdog" 2>/dev/null || :
+    wait "$watchdog" 2>/dev/null || :
+    if [ -e "$marker" ]; then
+        echo "Warning: PostUse hook timed out after ${timeout}s and was stopped: $command" >&2
+    elif [ "$status" -ne 0 ]; then
+        echo "Warning: PostUse hook failed with exit code $status: $command" >&2
+    fi
+    return 0
+}
+
+# Run every PostUse handler whose matcher covers the new account, in parallel,
+# and wait for all of them. Arguments: the hook groups read_post_use_hooks
+# printed, account, previous account (may be empty), timezone, yolo (true/false).
+# The handlers get one JSON object on stdin and run in the caller's directory
+# and environment. Nothing they do changes ccacc's exit status.
+run_post_use_hooks() {
+    local groups="$1" name="$2" previous="$3" zone="$4" yolo="$5"
+    local payload email count timeout command markers pids='' index=0 pid
+    local matching='.[] | select(.matcher == "" or .matcher == "*" or (.matcher | split("|") | any(. == $account))) | .hooks[]'
+    count=$(jq -r --arg account "$name" "[$matching] | length" <<< "$groups") || count=''
+    case "$count" in
+        0) return 0 ;;
+        ''|*[!0-9]*) echo "Warning: PostUse hooks could not be read; no hook ran" >&2; return 0 ;;
+    esac
+    email=$(jq -r '.oauthAccount.emailAddress // empty' "$CLAUDE_JSON" 2>/dev/null) || email=''
+    payload=$(jq -cn --arg account "$name" --arg previous "$previous" --arg email "$email" \
+        --arg zone "$zone" --argjson yolo "$yolo" --arg cwd "$PWD" '{
+            hook_event_name: "PostUse", account: $account,
+            previous_account: (if $previous == "" then null else $previous end),
+            email: (if $email == "" then null else $email end),
+            timezone: $zone, yolo: $yolo, cwd: $cwd}') || {
+        echo "Warning: PostUse hook input could not be built; no hook ran" >&2
+        return 0
+    }
+    markers=$(mktemp -d "${TMPDIR:-/tmp}/ccacc-hooks.XXXXXXXX") || {
+        echo "Warning: PostUse hooks could not start (no temporary folder); no hook ran" >&2
+        return 0
+    }
+    # Interrupted or terminated: the supervisors stop their hooks first.
+    trap 'kill $pids 2>/dev/null; wait; rm -rf "$markers"; exit 130' INT
+    trap 'kill $pids 2>/dev/null; wait; rm -rf "$markers"; exit 143' TERM
+    # Commands may contain newlines, so jq separates the fields with NUL bytes.
+    while IFS= read -r -d '' timeout && IFS= read -r -d '' command; do
+        index=$((index + 1))
+        run_post_use_handler "$timeout" "$command" "$payload" "$markers/$index" &
+        pids="$pids $!"
+    done < <(jq -j --arg account "$name" "$matching"' | "\(.timeout)\u0000\(.command)\u0000"' <<< "$groups")
+    for pid in $pids; do
+        wait "$pid" 2>/dev/null || :
+    done
+    trap - INT TERM
+    rm -rf "$markers"
+}
+
 # Shared by discovery and the final selected-target check; never reads credentials.
 valid_saved_account() {
     check_name "$1" >/dev/null 2>&1 && [ -f "$ACCOUNTS_DIR/$1.json" ] \
@@ -2265,7 +2407,7 @@ switch_account_data() (
 # Function to switch to a saved account
 use_command() (
     local name='' name_seen=false zone active mode=false answer='' staged_mode='' mode_option='' status
-    local always_yolo leftovers discard='' verbose='' close_claude=''
+    local always_yolo post_use_hooks leftovers discard='' verbose='' close_claude=''
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -v|--verbose) verbose=--verbose ;;
@@ -2290,6 +2432,7 @@ use_command() (
     fi
     # Settings are read before any picker, password, process stop or account change.
     always_yolo=$(read_always_yolo) || return 1
+    post_use_hooks=$(read_post_use_hooks) || return 1
     require_shell_hook || return 1
     cleanup_is_complete || return 1
     # First thing, before the picker and any change: the outgoing (active)
@@ -2410,6 +2553,8 @@ use_command() (
     skill_sync_settings apply || return 1
     clear_skill_paths || return 1
     ok "Switched to ${name} ($(current_email))"
+    # Only after a real, complete switch; they cannot undo it or fail use.
+    run_post_use_hooks "$post_use_hooks" "$name" "$active" "$zone" "$mode" || :
 )
 
 # Cleanup never signals a PID taken from a config record. Ancestors and

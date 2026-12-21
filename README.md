@@ -227,12 +227,72 @@ keys are ignored.
 | Key | Type | Effect |
 | --- | --- | --- |
 | `alwaysYOLO` | boolean | When `true`, every `ccacc use` without `--yolo` or `--no-yolo` turns YOLO on without asking, on a terminal or not, and says so on stderr. `--no-yolo` still wins. It also applies when no choice is recorded: after `new` (the unnamed session, including `claude /login`) and after `save`. Missing or `false` keeps the `YOLO? (y/N)` behaviour. |
+| `hooks.PostUse` | array | Commands to run after `ccacc use` has switched to another account; see [PostUse hooks](#postuse-hooks). Missing means no hooks. |
 
 YOLO means hooked Claude launches skip permission prompts, so enable this only if
 you accept that for every account you switch to. `use` reads the file before any
 picker, backup migration, process stop or account change. If the file exists but
 cannot be read, is not valid JSON, is not an object, or `alwaysYOLO` is not a
 boolean, `use` fails with an error naming the file and changes nothing.
+
+### PostUse hooks
+
+`hooks.PostUse` runs your own commands after a switch, in the same shape as
+[Claude Code's hooks](https://code.claude.com/docs/en/hooks):
+
+```json
+{
+  "hooks": {
+    "PostUse": [
+      {
+        "matcher": "work|client",
+        "hooks": [
+          { "type": "command", "command": "~/bin/after-switch.sh", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Each entry of `PostUse` is a group with an optional `matcher` and a `hooks` list.
+A `matcher` that is missing, `""` or `"*"` matches every account; otherwise it is
+split on `|` and each part is compared with the new account's name exactly (no
+regular expressions or wildcards). Each handler needs `"type": "command"` and a
+non-empty `command`; `timeout` is optional, in whole seconds, and defaults to 600.
+
+When they run: only after a switch to a different account has fully succeeded,
+right after the `✓ Switched to <name> (<email>)` line, including
+`use <name> --close-claude`. They do not run when the chosen account is already
+active, when `use` fails or is cancelled, or for any other command.
+
+Every matching handler runs at the same time as the others, through
+`sh -c "<command>"` in the directory and environment you ran `ccacc use` from, and
+`use` waits for all of them before it exits. Each one gets a single JSON object on
+stdin (no extra environment variables):
+
+| Field | Value |
+| --- | --- |
+| `hook_event_name` | Always `"PostUse"` |
+| `account` | The account just switched to |
+| `previous_account` | The account switched away from, or `null` after `new` (the unnamed session) |
+| `email` | The new account's email, or `null` when unknown |
+| `timezone` | The new account's saved timezone, e.g. `"Asia/Tokyo"` |
+| `yolo` | `true` or `false`: the launch mode chosen for this switch |
+| `cwd` | The directory you ran `ccacc use` from |
+
+Hook output (stdout and stderr) goes to ccacc's stderr, so `use`'s own stdout is
+unchanged. A hook that runs past its timeout is stopped together with the
+processes it started (TERM, then KILL after 2 seconds). A non-zero exit, a timeout
+or a command that cannot start only prints a warning naming the command and the
+exit code or timeout; `use` still exits 0, because the account did switch. Exit
+code 2 means nothing special. Interrupting `use` (Ctrl-C) while hooks run stops them.
+
+`use` checks this setting before any picker or change: if `hooks` has any other
+shape (an event other than `PostUse`, a handler type other than `command`, an
+unknown key, a wrong type or a timeout that is not a positive whole number), it
+fails with an error and leaves the account unchanged. Other commands ignore
+`hooks`.
 
 ## Weekly reset
 

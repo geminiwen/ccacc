@@ -175,11 +175,6 @@ Commands:
                         already confirmed); never prompts, works without a terminal
   new                   Log out to a clean session
   rename <old> <new>    Rename a saved account
-  export [name ...] [--with-history] [-o <file.acc>]
-                        Export saved accounts to one archive (not encrypted),
-                        then offer to remove them from this Mac
-  import <file.acc> [--rename old=new ...]
-                        Import accounts from an archive (does not switch)
   rm <name>             Delete a saved account${surge_line}
   timezone [name]       Print the session's or an account's timezone${usage_line}
   update [--force]      Install the latest ccacc release over this one
@@ -1140,7 +1135,7 @@ save_account() {
 }
 
 # Write <name>.credentials and <name>.json from the Keychain and ~/.claude.json. Only reads
-# the live login and config, so Claude Code may keep running (export uses it directly).
+# the live login and config, so Claude Code may keep running.
 write_account_backup() {
     local name="$1"
     local credentials
@@ -1712,12 +1707,6 @@ _ccacc_profile_tx_stage() {
     done
 }
 
-# Rollback removes only what this transaction wrote: files, and (import) folders.
-_ccacc_profile_tx_remove_written() {
-    if [ "$2" = dir ]; then _ccacc_shell_path "$1" dir && rm -rf -- "$1"
-    else _ccacc_shell_path "$1" file && rm -f "$1"; fi
-}
-
 _ccacc_profile_tx_finish() {
     local index entry path kind failed=''
     [ -n "$_ccacc_profile_tx_dir" ] || return 0
@@ -1733,14 +1722,14 @@ _ccacc_profile_tx_finish() {
         if [ "$path" = "$LAUNCH_MODE_FILE" ] && [ -n "$failed" ]; then continue; fi
         if [ -e "$_ccacc_profile_tx_dir/$index" ] || [ -L "$_ccacc_profile_tx_dir/$index" ]; then
             if [ -e "$path" ] || [ -L "$path" ]; then
-                if [ "$_ccacc_profile_tx_writes" != yes ] \
-                    || ! _ccacc_profile_tx_remove_written "$path" "$kind"; then
+                if [ "$_ccacc_profile_tx_writes" != yes ] || [ "$kind" != file ] \
+                    || ! _ccacc_shell_path "$path" file || ! rm -f "$path"; then
                     failed=yes; continue
                 fi
             fi
             mv "$_ccacc_profile_tx_dir/$index" "$path" || failed=yes
         elif [ "$_ccacc_profile_tx_writes" = yes ]; then
-            _ccacc_profile_tx_remove_written "$path" "$kind" || failed=yes
+            _ccacc_shell_path "$path" file && rm -f "$path" || failed=yes
         fi
     done
     if [ -z "$failed" ]; then rm -rf -- "$_ccacc_profile_tx_dir"
@@ -1925,16 +1914,12 @@ read_tty_answer() {
 # Read-only terminal UI. stdout is exclusively the chosen safe name, so command
 # substitution and redirected caller stdout both work. Keep ISIG enabled for
 # Ctrl-C and restore the exact terminal state on every exit (including signals).
-# --multiple (export): Space ticks profiles, a ticks or clears all, Return prints
-# every ticked name, one per line, and stays on screen while none is ticked.
 pick_saved_account() (
     local file name email plan zone active='' selected=0 index start end key suffix
     local tty_state='' size rows=24 columns=80 page first
     local screen=false resized=false read_status interrupted=0 read_started
-    local multiple=false ticked_count=0 notice=''
     local LC_ALL=C
-    local -a names plans emails zones resets ticked
-    [ "${1:-}" != --multiple ] || multiple=true
+    local -a names plans emails zones resets
     # Colour only the picker's own text; NO_COLOR (any value) turns it off.
     local c_title=$'\033[1m' c_name=$'\033[1m' c_active=$'\033[32m' c_sep=$'\033[2m'
     local c_plan=$'\033[1;35m' c_email=$'\033[36m' c_zone=$'\033[33m' c_reset=$'\033[34m' c_hint=$'\033[2m'
@@ -1945,11 +1930,7 @@ pick_saved_account() (
     # confined to the picker subshell and keeps Bash's elapsed-time variable.
     SECONDS=0
     if [ ! -t 0 ] || [ ! -t 2 ]; then
-        if [ "$multiple" = true ]; then
-            echo "Error: ccacc export without names requires a terminal; use 'ccacc export <name> ...'" >&2
-        else
-            echo "Error: ccacc use without a name requires a terminal; use 'ccacc use <name> [--yolo|--no-yolo]'" >&2
-        fi
+        echo "Error: ccacc use without a name requires a terminal; use 'ccacc use <name> [--yolo|--no-yolo]'" >&2
         return 1
     fi
     command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
@@ -1972,7 +1953,7 @@ pick_saved_account() (
             zone=$(read_timezone_file "$TIMEZONES_DIR/$name") || zone=''
         fi
         index=${#names[@]}
-        names[index]=$name; plans[index]=$plan; emails[index]=$email; zones[index]=$zone; ticked[index]=''
+        names[index]=$name; plans[index]=$plan; emails[index]=$email; zones[index]=$zone
         resets[index]=$(weekly_reset_in "$name")
         [ "$name" != "$active" ] || selected=$index
     done
@@ -2024,10 +2005,6 @@ pick_saved_account() (
         [ "$index" -ne "$selected" ] || { base=$'\033[7m'; marker='>'; }
         printf '\033[%s;1H' "$1" >&2 || return 1
         _ccacc_picker_piece '' "$marker " || return 1
-        if [ "$multiple" = true ]; then
-            if [ -n "${ticked[index]}" ]; then _ccacc_picker_piece '' '[x] ' || return 1
-            else _ccacc_picker_piece '' '[ ] ' || return 1; fi
-        fi
         _ccacc_picker_piece "$c_name" "${names[index]}" || return 1
         if [ "${names[index]}" = "$active" ]; then _ccacc_picker_piece "$c_active" ' (active)' || return 1; fi
         if [ -n "${plans[index]}" ]; then
@@ -2059,23 +2036,15 @@ pick_saved_account() (
         [ "$end" -le "${#names[@]}" ] || end=${#names[@]}
         printf '\033[0m\033[2J\033[H' >&2 || return 1
         if [ "$rows" -ge 3 ]; then
-            if [ "$multiple" = true ]; then
-                _ccacc_picker_line 1 'Choose profiles to export' "$c_title" || return 1
-            else
-                _ccacc_picker_line 1 'Choose saved profile' "$c_title" || return 1
-            fi
+            _ccacc_picker_line 1 'Choose saved profile' "$c_title" || return 1
         fi
         for ((index=start; index<end; index++)); do
             _ccacc_picker_row "$((first + index - start))" "$index" || return 1
         done
-        if [ "$rows" -ge 4 ] && [ "$multiple" = true ]; then
-            _ccacc_picker_line "$((rows - 1))" "Profiles $((start + 1))-$end of ${#names[@]} | Chosen: $ticked_count${notice:+ | $notice}" "$c_hint" || return 1
-        elif [ "$rows" -ge 4 ]; then
+        if [ "$rows" -ge 4 ]; then
             _ccacc_picker_line "$((rows - 1))" "Profiles $((start + 1))-$end of ${#names[@]} | Selected: ${names[selected]}" "$c_hint" || return 1
         fi
-        if [ "$rows" -ge 2 ] && [ "$multiple" = true ]; then
-            _ccacc_picker_line "$rows" 'Up/Down j/k: move | Space: choose | a: all | Return: export | q/Esc: cancel' "$c_hint" || return 1
-        elif [ "$rows" -ge 2 ]; then
+        if [ "$rows" -ge 2 ]; then
             _ccacc_picker_line "$rows" 'Up/Down j/k: move | Return: select | q/Esc: cancel' "$c_hint" || return 1
         fi
     }
@@ -2104,26 +2073,6 @@ pick_saved_account() (
             return 1
         done
         [ "$read_status" -eq 0 ] || continue
-        notice=''
-        if [ "$multiple" = true ]; then
-            case "$key" in
-                '')
-                    if [ "$ticked_count" -eq 0 ]; then notice='choose at least one with Space'; continue; fi
-                    for ((index=0; index<${#names[@]}; index++)); do
-                        [ -z "${ticked[index]}" ] || printf '%s\n' "${names[index]}"
-                    done
-                    return 0 ;;
-                ' ')
-                    if [ -n "${ticked[selected]}" ]; then ticked[selected]=''; ticked_count=$((ticked_count - 1))
-                    else ticked[selected]=yes; ticked_count=$((ticked_count + 1)); fi
-                    continue ;;
-                a)
-                    if [ "$ticked_count" -eq "${#names[@]}" ]; then key=''; ticked_count=0
-                    else key=yes; ticked_count=${#names[@]}; fi
-                    for ((index=0; index<${#names[@]}; index++)); do ticked[index]=$key; done
-                    continue ;;
-            esac
-        fi
         case "$key" in
             '') printf '%s\n' "${names[selected]}"; return 0 ;;
             q|$'\004') return 1 ;;
@@ -3048,10 +2997,8 @@ surge_command() {
 }
 
 # Function to delete a saved account
-# Optional second argument --confirmed (export's removal question already asked):
-# no warning or prompt of its own.
 delete_command() (
-    local name="${1:-}" confirmed="${2:-}" reply='' active
+    local name="${1:-}" reply='' active
     local _ccacc_profile_tx_dir='' _ccacc_profile_tx_committed='' _ccacc_profile_tx_writes=''
     local -a _ccacc_profile_tx_entries
     umask 077
@@ -3078,16 +3025,14 @@ delete_command() (
     if [ "$active" = "$name" ]; then
         _ccacc_profile_tx_entries+=("file|$ACTIVE_FILE")
     fi
-    if [ "$confirmed" != --confirmed ]; then
-        if [ "$active" = "$name" ]; then
-            echo -e "${YELLOW}Warning: '${name}' is currently active; its login and history stay in place but are no longer saved${NC}"
-        else
-            echo -e "${YELLOW}Warning: this deletes the saved login and history of '${name}'${NC}"
-        fi
-        if ! IFS= read -r -n 1 -p "Delete anyway? (y/N): " reply; then reply=''; fi
-        echo
-        case "$reply" in y|Y) ;; *) return 1 ;; esac
+    if [ "$active" = "$name" ]; then
+        echo -e "${YELLOW}Warning: '${name}' is currently active; its login and history stay in place but are no longer saved${NC}"
+    else
+        echo -e "${YELLOW}Warning: this deletes the saved login and history of '${name}'${NC}"
     fi
+    if ! IFS= read -r -n 1 -p "Delete anyway? (y/N): " reply; then reply=''; fi
+    echo
+    case "$reply" in y|Y) ;; *) return 1 ;; esac
     _ccacc_profile_tx_entries+=("file|$ACCOUNTS_DIR/$name.json" "file|$ACCOUNTS_DIR/$name.credentials"
         "file|$ACCOUNTS_DIR/$name.credentials.enc" "file|$ACCOUNTS_DIR/$name.surge" "file|$ACCOUNTS_DIR/$name.weekly" "file|$ALIASES_DIR/$name.json" "file|$TIMEZONES_DIR/$name"
         "dir|$ACCOUNTS_DIR/$name")
@@ -3179,570 +3124,6 @@ rename_command() (
     ok "Renamed ${old} to ${new}"
 )
 
-# .acc archives (export/import) are gzip tar files, never encrypted, written with mode 600:
-#   manifest.json                    {"format":"ccacc-export","version":1,"ccaccVersion":"X.Y.Z",
-#                                     "createdAt":"<UTC ISO 8601>","accounts":[{"name":..,"history":true|false}]}
-#   accounts/<name>/account.json     <name>.json, the account-bound ~/.claude.json keys (always present)
-#   accounts/<name>/credentials      <name>.credentials, the plain Claude login (absent when logged out)
-#   accounts/<name>/timezone         .timezones/<name>
-#   accounts/<name>/surge            <name>.surge
-#   accounts/<name>/weekly           <name>.weekly
-#   accounts/<name>/alias.json       .aliases/<name>.json
-#   accounts/<name>/history/<label>  ACCOUNT_PATHS items under their labels (only with --with-history)
-# Only regular files and folders are archived; import rejects every other entry type.
-EXPORT_FORMAT="ccacc-export"
-EXPORT_VERSION=1
-EXPORT_ITEMS="account.json credentials timezone surge weekly alias.json"
-
-# Where an archive item of saved account $2 lives in ~/.claude/accounts.
-export_item_path() {
-    case "$1" in
-        account.json) printf '%s/%s.json' "$ACCOUNTS_DIR" "$2" ;;
-        credentials) credentials_backup_file "$2" ;;
-        timezone) printf '%s/%s' "$TIMEZONES_DIR" "$2" ;;
-        surge) printf '%s/%s.surge' "$ACCOUNTS_DIR" "$2" ;;
-        weekly) printf '%s/%s.weekly' "$ACCOUNTS_DIR" "$2" ;;
-        alias.json) printf '%s/%s.json' "$ALIASES_DIR" "$2" ;;
-        *) return 1 ;;
-    esac
-}
-
-# Account names are compared ignoring case: the macOS volume is usually case-insensitive,
-# so SYDNEY.json and sydney.json are the same file and name the same account.
-same_account_name() {
-    [ -n "$1" ] && [ -n "$2" ] && [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" \
-        = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
-}
-
-# Print the spelling saved account $1 has on disk (its <name>.json), whatever case was typed.
-saved_account_spelling() {
-    local file name pass
-    for pass in exact case; do
-        for file in "$ACCOUNTS_DIR"/*.json; do
-            [ -e "$file" ] || continue
-            name=${file##*/}; name=${name%.json}
-            if [ "$name" = "$1" ] || { [ "$pass" = case ] && same_account_name "$name" "$1"; }; then
-                printf '%s\n' "$name"; return 0
-            fi
-        done
-    done
-    return 1
-}
-
-# Print the on-disk spelling of the existing profile that name $1 clashes with (any of the
-# traces profile_exists checks), or $1 itself when none is found.
-existing_profile_spelling() {
-    local path name pass
-    for pass in exact case; do
-        for path in "$ACCOUNTS_DIR"/*.json "$ACCOUNTS_DIR"/*.credentials "$ACCOUNTS_DIR"/*.credentials.enc \
-            "$TIMEZONES_DIR"/* "$ACCOUNTS_DIR"/*/; do
-            [ -e "$path" ] || [ -L "$path" ] || continue
-            path=${path%/}; name=${path##*/}
-            name=${name%.json}; name=${name%.credentials.enc}; name=${name%.credentials}
-            if [ "$name" = "$1" ] || { [ "$pass" = case ] && same_account_name "$name" "$1"; }; then
-                printf '%s\n' "$name"; return 0
-            fi
-        done
-    done
-    printf '%s\n' "$1"
-}
-
-# Byte count as a short human-readable size.
-human_size() {
-    awk -v bytes="$1" 'BEGIN { split("B KB MB GB TB", unit); i = 1
-        while (bytes >= 1024 && i < 5) { bytes /= 1024; i++ }
-        if (i == 1) printf "%d %s\n", bytes, unit[i]; else printf "%.1f %s\n", bytes, unit[i] }'
-}
-
-# Export saved accounts into one .acc archive. Reads only, except that the active account's
-# backup is refreshed from the Keychain and ~/.claude.json first, as 'use' does when switching
-# away. Claude Code may keep running: the active account's history is copied from its live paths.
-export_command() (
-    local output='' with_history=false name active='' status picked directory staging='' temporary='' answer
-    local item source target entry label path size count skipped accounts_json='[]' listed=' '
-    local -a names summaries picked
-    names=() summaries=()
-    umask 077
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --with-history) with_history=true ;;
-            -o|--output)
-                if [ "$#" -lt 2 ] || [ -z "$2" ] || [ -n "$output" ]; then
-                    echo "Error: -o requires one file name and may appear only once" >&2
-                    return 1
-                fi
-                output="$2"; shift ;;
-            -*) echo "Error: Unknown export option '$1'; expected --with-history or -o <file.acc>" >&2; return 1 ;;
-            *)
-                check_name "$1" >&2 || return 1
-                case "$listed" in *" $1 "*) ;; *) names+=("$1"); listed="$listed$1 " ;; esac ;;
-        esac
-        shift
-    done
-    command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
-    cleanup_is_complete || return 1
-    trap 'exit 130' INT
-    if [ "${#names[@]}" -eq 0 ]; then
-        status=0
-        entry=$(pick_saved_account --multiple) || status=$?
-        [ "$status" -eq 0 ] || return "$status"
-        while IFS= read -r name; do
-            if [ -n "$name" ]; then names+=("$name"); fi
-        done <<< "$entry"
-    fi
-    # Use each account's on-disk spelling everywhere (active check, archive, manifest):
-    # 'export SYDNEY' must export sydney exactly as 'export sydney' would.
-    picked=("${names[@]}") names=() listed=' '
-    for name in "${picked[@]}"; do
-        if ! target=$(saved_account_spelling "$name") || ! valid_saved_account "$target"; then
-            echo "Error: Account '$name' not found or invalid; nothing exported" >&2
-            return 1
-        fi
-        case "$listed" in *" $target "*) ;; *) names+=("$target"); listed="$listed$target " ;; esac
-    done
-    # The archive goes next to its final name, so the rename at the end never crosses volumes.
-    if [ -z "$output" ]; then
-        output="./ccacc-$(date +%Y%m%d-%H%M%S).acc"
-    elif [ -d "$output" ] && [ ! -L "$output" ]; then
-        output="${output%/}/ccacc-$(date +%Y%m%d-%H%M%S).acc"
-    fi
-    if [ -e "$output" ] || [ -L "$output" ]; then
-        echo "Error: $output already exists; choose another file with -o; nothing exported" >&2
-        return 1
-    fi
-    directory=$(cd -- "$(dirname -- "$output")" 2>/dev/null && pwd -P) || {
-        echo "Error: Folder of $output does not exist; nothing exported" >&2; return 1;
-    }
-    output="$directory/$(basename -- "$output")"
-    if [ ! -w "$directory" ]; then
-        echo "Error: Cannot write to $directory; nothing exported" >&2
-        return 1
-    fi
-    migrate_encrypted_backups || return 1
-    # .active may hold another spelling of the same account; take the exported one.
-    entry=$(active_account) active=''
-    for name in "${names[@]}"; do
-        if same_account_name "$name" "$entry"; then active=$name; fi
-    done
-    if [ -n "$active" ]; then
-        # The newest login and config, as 'use' saves them when switching away.
-        check_ready >&2 || return 1
-        prefetch_weekly_reset
-        if ! write_account_backup "$active"; then
-            echo "Error: Could not refresh the backup of active account '$active'; nothing exported" >&2
-            return 1
-        fi
-        record_weekly_reset "$active"
-    fi
-    staging=$(mktemp -d "$ACCOUNTS_DIR/.export.XXXXXXXX") || return 1
-    trap 'rm -rf -- "$staging"; [ -z "$temporary" ] || rm -f -- "$temporary"' EXIT
-    for name in "${names[@]}"; do
-        target="$staging/accounts/$name"
-        mkdir -p "$target" || return 1
-        for item in $EXPORT_ITEMS; do
-            source=$(export_item_path "$item" "$name")
-            if [ -f "$source" ] && [ ! -L "$source" ]; then
-                cp "$source" "$target/$item" || return 1
-            fi
-        done
-        count=0
-        if [ "$with_history" = true ]; then
-            mkdir "$target/history" || return 1
-            for entry in "${ACCOUNT_PATHS[@]}"; do
-                label="${entry%%|*}"
-                if [ "$name" = "$active" ]; then path="${entry#*|}"; else path="$ACCOUNTS_DIR/$name/$label"; fi
-                [ -e "$path" ] || continue
-                count=$((count + 1))
-                # -c clones on APFS (no extra space), else copies; -H follows a symlinked top path.
-                if ! cp -cRpH "$path" "$target/history/$label" 2>/dev/null; then
-                    if [ "$name" != "$active" ]; then
-                        echo "Error: Could not copy $path; nothing exported" >&2
-                        return 1
-                    fi
-                    echo "Warning: Part of $label changed while copying (Claude Code may be using it); the archive holds what could be read" >&2
-                fi
-            done
-        fi
-        accounts_json=$(jq -c --arg name "$name" --argjson history "$with_history" \
-            '. + [{name: $name, history: $history}]' <<< "$accounts_json") || return 1
-        if [ "$with_history" = true ]; then
-            summaries+=("$name: login$([ -f "$target/credentials" ] || echo ' (none, logged out)'), config, $count history item$([ "$count" -eq 1 ] || echo s)")
-        else
-            summaries+=("$name: login$([ -f "$target/credentials" ] || echo ' (none, logged out)'), config, no history")
-        fi
-    done
-    # Links (such as debug/latest) and special files never go into an archive.
-    skipped=$(find "$staging" ! -type f ! -type d | wc -l | tr -d ' ') || return 1
-    if [ "$skipped" -gt 0 ]; then
-        find "$staging" ! -type f ! -type d -exec rm -f {} + || return 1
-        echo "Note: Left out $skipped symlink(s) or special file(s) from the history" >&2
-    fi
-    jq -n --arg format "$EXPORT_FORMAT" --argjson version "$EXPORT_VERSION" --arg ccacc "$VERSION" \
-        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson accounts "$accounts_json" \
-        '{format: $format, version: $version, ccaccVersion: $ccacc, createdAt: $created, accounts: $accounts}' \
-        > "$staging/manifest.json" || return 1
-    temporary=$(mktemp "$directory/.ccacc-export.XXXXXXXX") || return 1
-    if ! COPYFILE_DISABLE=1 tar -czf "$temporary" --no-xattrs --no-acls --no-fflags --no-mac-metadata \
-        --uid 0 --gid 0 --numeric-owner -C "$staging" manifest.json accounts || ! chmod 600 "$temporary"; then
-        echo "Error: Could not write the archive; nothing exported" >&2
-        return 1
-    fi
-    # -n never replaces a file that appeared meanwhile; the temporary is then still there.
-    mv -n "$temporary" "$output" 2>/dev/null || :
-    if [ -e "$temporary" ]; then
-        echo "Error: $output already exists; nothing exported" >&2
-        return 1
-    fi
-    temporary=''
-    size=$(stat -f %z "$output") || size=0
-    ok "Exported ${#names[@]} account$([ "${#names[@]}" -eq 1 ] || echo s) to $output ($(human_size "$size"))"
-    for entry in "${summaries[@]}"; do printf '  %s\n' "$entry"; done
-    echo -e "${YELLOW}Warning: $(basename -- "$output") is not encrypted: it holds plaintext Claude login tokens. Anyone with the file can use these logins; keep it private and delete it when done.${NC}" >&2
-    # Offer to move the accounts off this Mac now that the archive holds them.
-    [ -t 0 ] && [ -t 2 ] || return 0
-    trap - EXIT
-    rm -rf -- "$staging"
-    if [ "$with_history" = false ]; then
-        echo "Their history was not exported; removing them deletes it from this Mac." >&2
-    fi
-    if [ -n "$active" ]; then
-        echo "'$active' is active: its current login and history stay in place but are no longer saved." >&2
-    fi
-    printf 'Remove %s from this Mac? (y/N) ' "${names[*]}" >&2
-    if ! IFS= read -r answer; then answer=''; fi
-    case "$answer" in y|Y|[yY][eE][sS]) ;; *) echo "Kept the account$([ "${#names[@]}" -eq 1 ] || echo s) on this Mac." >&2; return 0 ;; esac
-    status=0
-    for name in "${names[@]}"; do
-        delete_command "$name" --confirmed || status=1
-    done
-    return "$status"
-)
-
-# Print the reason archive $1 must not be extracted, or nothing. Only regular files and
-# folders named manifest.json or under accounts/ pass; absolute paths and '..' never do.
-# bsdtar lists unusual characters as backslash escapes, so a backslash is rejected too.
-import_unsafe_entries() {
-    local archive="$1" names types
-    names=$(tar -tzf "$archive" 2>/dev/null) && types=$(tar -tvzf "$archive" 2>/dev/null) || {
-        echo "it is not a readable .acc (gzip tar) archive"; return 0;
-    }
-    if [ "$(printf '%s\n' "$names" | wc -l)" -ne "$(printf '%s\n' "$types" | wc -l)" ]; then
-        echo "its entry list is inconsistent"; return 0
-    fi
-    if printf '%s\n' "$types" | cut -c1 | grep -qv '^[-d]$'; then
-        echo "it holds a symlink, hard link or device entry"; return 0
-    fi
-    if printf '%s\n' "$names" | grep -qE '^/|(^|/)\.\.(/|$)'; then
-        echo "it holds an absolute path or a '..' path"; return 0
-    fi
-    if printf '%s\n' "$names" | grep -qvE '^(\./)?(manifest\.json|accounts(/[^\\]*)?)$'; then
-        echo "it holds an entry outside manifest.json and accounts/"; return 0
-    fi
-}
-
-# Check and normalise extracted account folder $1 (named $2 in the archive) in place. Every
-# item is validated as ccacc would have written it; only account-bound config keys survive.
-import_check_account() {
-    local folder="$1" name="$2" history="$3" item entry label known content login temporary
-    for item in "$folder"/* "$folder"/.[!.]* "$folder"/..?*; do
-        [ -e "$item" ] || continue
-        case "${item##*/}" in
-            history) [ "$history" = true ] && [ -d "$item" ] || { echo "unexpected history"; return 1; } ;;
-            account.json|credentials|timezone|surge|weekly|alias.json) [ -f "$item" ] || { echo "${item##*/} is not a file"; return 1; } ;;
-            *) echo "unknown item '${item##*/}'"; return 1 ;;
-        esac
-    done
-    [ -f "$folder/account.json" ] || { echo "account.json is missing"; return 1; }
-    jq -se 'length == 1 and (.[0] | type) == "object"' "$folder/account.json" >/dev/null 2>&1 \
-        || { echo "account.json is not a JSON object"; return 1; }
-    temporary="$folder/account.json.filtered"
-    jq --argjson keys "$ACCOUNT_KEYS" "$OWN_CONSENT_JQ"' own_consent | with_entries(select(.key as $k | $keys | index($k)))' \
-        "$folder/account.json" > "$temporary" && mv -f "$temporary" "$folder/account.json" || { echo "account.json could not be read"; return 1; }
-    if [ -f "$folder/credentials" ]; then
-        content=$(cat "$folder/credentials") && login=$(claude_login_only "$content") || { echo "credentials are not a Claude login"; return 1; }
-        if [ "$login" = '{}' ]; then rm -f "$folder/credentials" || return 1
-        else printf '%s' "$login" > "$folder/credentials" && chmod 600 "$folder/credentials" || return 1; fi
-    fi
-    if [ -f "$folder/timezone" ]; then
-        content=$(read_timezone_file "$folder/timezone") || { echo "timezone is not a valid zone"; return 1; }
-        printf '%s\n' "$content" > "$folder/timezone" || return 1
-    fi
-    if [ -f "$folder/weekly" ]; then
-        jq -Rse 'test("^[0-9]{9,11}\\n?\\z")' "$folder/weekly" >/dev/null 2>&1 || { echo "weekly is not a reset time"; return 1; }
-    fi
-    if [ -f "$folder/surge" ]; then
-        jq -se 'length == 1 and (.[0] | type) == "object" and all(.[0][]; type == "string")' "$folder/surge" >/dev/null 2>&1 \
-            || { echo "surge is not a policy map"; return 1; }
-    fi
-    if [ -f "$folder/alias.json" ]; then
-        jq -se 'length == 1' "$folder/alias.json" >/dev/null 2>&1 || { echo "alias.json is not JSON"; return 1; }
-    fi
-    if [ -d "$folder/history" ]; then
-        for item in "$folder/history"/* "$folder/history"/.[!.]* "$folder/history"/..?*; do
-            [ -e "$item" ] || continue
-            known=''
-            for entry in "${ACCOUNT_PATHS[@]}"; do
-                label="${entry%%|*}"
-                if [ "${item##*/}" = "$label" ]; then known=yes; break; fi
-            done
-            [ -n "$known" ] || { echo "unknown history item '${item##*/}'"; return 1; }
-        done
-    fi
-}
-
-# Paths an imported account replaces: "<kind>|<target>|<archive item>". The login, config and
-# weekly reset always travel together; timezone, Surge, alias and history replace local ones
-# only when the archive carries them, so overwriting never drops a history the archive lacks.
-import_account_entries() {
-    local folder="$1" name="$2"
-    printf 'file|%s|account.json\n' "$ACCOUNTS_DIR/$name.json"
-    printf 'file|%s|credentials\n' "$ACCOUNTS_DIR/$name.credentials"
-    printf 'file|%s|\n' "$ACCOUNTS_DIR/$name.credentials.enc"
-    printf 'file|%s|weekly\n' "$ACCOUNTS_DIR/$name.weekly"
-    if [ -e "$folder/timezone" ]; then printf 'file|%s|timezone\n' "$TIMEZONES_DIR/$name"; fi
-    if [ -e "$folder/surge" ]; then printf 'file|%s|surge\n' "$ACCOUNTS_DIR/$name.surge"; fi
-    if [ -e "$folder/alias.json" ]; then printf 'file|%s|alias.json\n' "$ALIASES_DIR/$name.json"; fi
-    if [ -d "$folder/history" ]; then printf 'dir|%s|history\n' "$ACCOUNTS_DIR/$name"; fi
-}
-
-# Install one checked account folder $1 as <name> $2 in one profile transaction: what it
-# replaces is moved aside first and restored if anything fails, so no half account remains.
-import_write_account() (
-    local folder="$1" name="$2" line item index
-    local _ccacc_profile_tx_dir='' _ccacc_profile_tx_committed='' _ccacc_profile_tx_writes=''
-    local -a _ccacc_profile_tx_entries items
-    _ccacc_profile_tx_entries=() items=()
-    while IFS= read -r line; do
-        item=${line##*|}
-        _ccacc_profile_tx_entries+=("${line%|*}")
-        items+=("$item")
-    done < <(import_account_entries "$folder" "$name")
-    _ccacc_profile_tx_preflight || return 1
-    trap '_ccacc_profile_tx_finish' EXIT
-    trap 'exit 130' INT
-    _ccacc_profile_tx_stage || return 1
-    _ccacc_profile_tx_writes=yes
-    mkdir -p -m 700 "$TIMEZONES_DIR" || return 1
-    if [ -e "$folder/alias.json" ]; then mkdir -p -m 700 "$ALIASES_DIR" || return 1; fi
-    for ((index=0; index<${#items[@]}; index++)); do
-        item=${items[index]}
-        if [ -n "$item" ] && [ -e "$folder/$item" ]; then
-            mv "$folder/$item" "${_ccacc_profile_tx_entries[index]#*|}" || return 1
-        fi
-    done
-    _ccacc_profile_tx_committed=yes
-)
-
-# Import accounts from an .acc archive. Never switches accounts: the Keychain, ~/.claude.json,
-# .active, .launch-mode and live ~/.claude paths stay untouched; 'ccacc use <name>' switches.
-import_command() (
-    local archive='' work='' data reason name target index rename answer active interactive=false clash
-    local pair from to taken line known status
-    local -a renames_from renames_to names histories targets actions done_lines
-    renames_from=() renames_to=() names=() histories=() targets=() actions=() done_lines=()
-    umask 077
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --rename)
-                pair="${2:-}"
-                if [ "$#" -lt 2 ] || [[ "$pair" != *=* ]]; then
-                    echo "Error: --rename requires old=new" >&2; return 1
-                fi
-                from="${pair%%=*}"; to="${pair#*=}"
-                check_name "$from" >&2 && check_name "$to" >&2 || return 1
-                case " ${renames_from[*]} " in *" $from "*)
-                    echo "Error: --rename names '$from' twice" >&2; return 1 ;;
-                esac
-                renames_from+=("$from"); renames_to+=("$to"); shift ;;
-            -*) echo "Error: Unknown import option '$1'; expected --rename old=new" >&2; return 1 ;;
-            *)
-                [ -z "$archive" ] || { echo "Error: import takes one archive file" >&2; return 1; }
-                archive="$1" ;;
-        esac
-        shift
-    done
-    if [ -z "$archive" ]; then
-        echo "Error: Usage: $SCRIPT_NAME import <file.acc> [--rename old=new ...]" >&2
-        return 1
-    fi
-    if [ ! -f "$archive" ] || [ ! -r "$archive" ]; then
-        echo "Error: Cannot read $archive; nothing imported" >&2
-        return 1
-    fi
-    command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; return 1; }
-    load_shell_companion || return 1
-    cleanup_is_complete || return 1
-    mkdir -p -m 700 "$ACCOUNTS_DIR" || return 1
-    # A private working copy: the archive cannot change between the check and the extraction.
-    work=$(mktemp -d "$ACCOUNTS_DIR/.import.XXXXXXXX") || return 1
-    trap 'rm -rf -- "$work"' EXIT
-    trap 'exit 130' INT
-    cat -- "$archive" > "$work/archive.acc" || return 1
-    if [ "$(head -c 2 "$work/archive.acc" | xxd -p)" != 1f8b ]; then
-        echo "Error: $archive is not a ccacc export (gzip tar) archive; nothing imported" >&2
-        return 1
-    fi
-    reason=$(import_unsafe_entries "$work/archive.acc")
-    if [ -n "$reason" ]; then
-        echo "Error: Refusing $archive: $reason; nothing imported" >&2
-        return 1
-    fi
-    data="$work/data"
-    mkdir "$data" || return 1
-    if ! tar -xzf "$work/archive.acc" -C "$data" --no-same-owner --no-xattrs --no-acls --no-fflags \
-        --no-mac-metadata 2>/dev/null || ! chmod -R u+rwX "$data"; then
-        echo "Error: Could not extract $archive; nothing imported" >&2
-        return 1
-    fi
-    if [ -n "$(find "$data" ! -type f ! -type d -print 2>/dev/null | head -n 1)" ]; then
-        echo "Error: Refusing $archive: it holds a link or special file; nothing imported" >&2
-        return 1
-    fi
-    if [ ! -f "$data/manifest.json" ] || ! jq -se --arg format "$EXPORT_FORMAT" \
-        'length == 1 and (.[0] | type == "object" and .format == $format)' "$data/manifest.json" >/dev/null 2>&1; then
-        echo "Error: $archive has no ccacc export manifest; nothing imported" >&2
-        return 1
-    fi
-    if ! jq -e --argjson version "$EXPORT_VERSION" '.version == $version' "$data/manifest.json" >/dev/null 2>&1; then
-        echo "Error: $archive uses an export version this ccacc does not know; update ccacc and retry; nothing imported" >&2
-        return 1
-    fi
-    if ! jq -e '(.accounts | type == "array" and length > 0)
-        and all(.accounts[]; type == "object" and (.name | type == "string")
-            and (.name | test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) and (.history | type == "boolean"))
-        and ([.accounts[].name | ascii_downcase] | length == (unique | length))' "$data/manifest.json" >/dev/null 2>&1; then
-        echo "Error: $archive has an invalid account list; nothing imported" >&2
-        return 1
-    fi
-    while IFS=$'\t' read -r name line; do
-        check_name "$name" >/dev/null 2>&1 || { echo "Error: Invalid account name in $archive; nothing imported" >&2; return 1; }
-        names+=("$name"); histories+=("$line")
-    done < <(jq -r '.accounts[] | "\(.name)\t\(.history)"' "$data/manifest.json")
-    # Every account folder must be listed, and every listed account must have one.
-    for line in "$data"/* "$data"/.[!.]* "$data"/..?* "$data/accounts"/* "$data/accounts"/.[!.]* "$data/accounts"/..?*; do
-        [ -e "$line" ] || continue
-        case "$line" in "$data/manifest.json"|"$data/accounts") continue ;; esac
-        case " ${names[*]} " in *" ${line#"$data/accounts/"} "*) [ -d "$line" ] && continue ;; esac
-        echo "Error: $archive holds '${line#"$data/"}', which its manifest does not list; nothing imported" >&2
-        return 1
-    done
-    for ((index=0; index<${#names[@]}; index++)); do
-        name=${names[index]}
-        if [ ! -d "$data/accounts/$name" ]; then
-            echo "Error: $archive lists '$name' but does not contain it; nothing imported" >&2
-            return 1
-        fi
-        if ! reason=$(import_check_account "$data/accounts/$name" "$name" "${histories[index]}"); then
-            echo "Error: Account '$name' in $archive is invalid: ${reason:-unreadable}; nothing imported" >&2
-            return 1
-        fi
-    done
-    for from in "${renames_from[@]}"; do
-        case " ${names[*]} " in *" $from "*) ;; *)
-            echo "Error: --rename $from=...: $archive has no account '$from'; nothing imported" >&2; return 1 ;;
-        esac
-    done
-
-    # Resolve every name before writing anything.
-    active=$(active_account)
-    if [ -t 0 ] && [ -t 2 ]; then interactive=true; fi
-    for ((index=0; index<${#names[@]}; index++)); do
-        target=${names[index]}
-        # Mappings are keyed by the archive's own names and never applied to each other's result.
-        for ((rename=0; rename<${#renames_from[@]}; rename++)); do
-            if [ "${renames_from[rename]}" = "${names[index]}" ]; then target=${renames_to[rename]}; break; fi
-        done
-        actions[index]=import
-        while :; do
-            clash=''
-            # An earlier account of this import already took the name.
-            for taken in "${targets[@]}"; do
-                if same_account_name "$taken" "$target"; then clash=pending; fi
-            done
-            if [ -z "$clash" ] && profile_exists "$target"; then clash=existing; fi
-            [ -n "$clash" ] || break
-            if [ "$interactive" = false ] && [ "$clash" = pending ]; then
-                echo "Error: Another account in this archive is already imported as '$target'; pass a different --rename for ${names[index]}; nothing imported" >&2
-                return 1
-            elif [ "$interactive" = false ]; then
-                echo "Error: Account '$target' already exists here; pass --rename ${names[index]}=<new name>, or run '$SCRIPT_NAME import' in a terminal to choose; nothing imported" >&2
-                return 1
-            fi
-            if [ "$clash" = pending ]; then
-                printf "Another account in this archive is imported as '%s'. [r]ename or [s]kip? " "$target" >&2
-            elif same_account_name "$target" "$active"; then
-                printf "Account '%s' already exists here and is active (it cannot be overwritten). [r]ename or [s]kip? " "$target" >&2
-            else
-                printf "Account '%s' already exists here. [r]ename, [s]kip or [o]verwrite? " "$target" >&2
-            fi
-            read_tty_answer || { printf '\nCancelled; nothing imported.\n' >&2; return 1; }
-            case "$answer" in
-                r|R|rename)
-                    printf "New name for '%s': " "${names[index]}" >&2
-                    read_tty_answer || { printf '\nCancelled; nothing imported.\n' >&2; return 1; }
-                    if check_name "$answer" >&2; then target=$answer; fi ;;
-                s|S|skip) actions[index]=skip; break ;;
-                o|O|overwrite)
-                    if [ "$clash" = pending ]; then
-                        echo "Choose rename or skip." >&2
-                    elif same_account_name "$target" "$active"; then
-                        echo "Overwriting the active account is refused; rename or skip it." >&2
-                    else
-                        # Write under the existing profile's spelling, so its files keep one name.
-                        target=$(existing_profile_spelling "$target")
-                        actions[index]=overwrite; break
-                    fi ;;
-                *) echo "Answer r, s or o." >&2 ;;
-            esac
-        done
-        if [ "${actions[index]}" = skip ]; then targets[index]=''; else targets[index]=$target; fi
-    done
-    # Check every target path before the first write, so an unsafe one imports nothing.
-    for ((index=0; index<${#names[@]}; index++)); do
-        [ "${actions[index]}" != skip ] || continue
-        while IFS= read -r line; do
-            line=${line%|*}
-            if ! _ccacc_shell_path "${line#*|}" "${line%%|*}" || ! cleanup_file_is_writable "${line#*|}"; then
-                echo "Error: Unsafe or unwritable profile path; nothing imported: ${line#*|}" >&2
-                return 1
-            fi
-        done < <(import_account_entries "$data/accounts/${names[index]}" "${targets[index]}")
-    done
-
-    for ((index=0; index<${#names[@]}; index++)); do
-        name=${names[index]}; target=${targets[index]}
-        if [ "${actions[index]}" = skip ]; then
-            done_lines+=("Skipped $name")
-            continue
-        fi
-        line="login"
-        [ -f "$data/accounts/$name/credentials" ] || line="no login (logged out)"
-        if [ -d "$data/accounts/$name/history" ]; then line="$line, history"; else line="$line, no history"; fi
-        status=0
-        import_write_account "$data/accounts/$name" "$target" || status=$?
-        if [ "$status" -ne 0 ]; then
-            for line in "${done_lines[@]}"; do printf '%s\n' "$line"; done
-            echo "Error: Could not import '$name'; it was left out and the accounts listed above are kept" >&2
-            return "$status"
-        fi
-        if [ "${actions[index]}" = overwrite ]; then line="Overwrote $target ($line)"
-        elif [ "$name" != "$target" ]; then line="Imported $name as $target ($line)"
-        else line="Imported $target ($line)"; fi
-        # An overwrite keeps the existing timezone when the archive has none.
-        if ! read_timezone_file "$TIMEZONES_DIR/$target" >/dev/null 2>&1; then
-            line="$line; no saved timezone, so 'use' will refuse it"
-        fi
-        done_lines+=("$(ok "$line")")
-    done
-    for line in "${done_lines[@]}"; do printf '%s\n' "$line"; done
-    case " ${actions[*]} " in
-        *" import "*|*" overwrite "*)
-            echo "Switch with: $SCRIPT_NAME use <name>"
-            echo -e "${YELLOW}Note: Using the same login on two computers may make one side's token stop working after the other refreshes it; log in again there if that happens.${NC}" ;;
-        *) echo "Nothing imported." ;;
-    esac
-)
-
 # ccacc relies on the macOS keychain (/usr/bin/security); refuse anything else.
 require_macos() {
     local platform
@@ -3819,14 +3200,6 @@ main() {
         rename)
             shift
             rename_command "$@"
-            ;;
-        export)
-            shift
-            export_command "$@"
-            ;;
-        import)
-            shift
-            import_command "$@"
             ;;
         rm)
             delete_command "$2"

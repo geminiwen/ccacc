@@ -187,10 +187,11 @@ Commands:
   -v, --version         Show version information
 
 Both use (even the active account) and new delete ~/.claude/skills/synced,
-~/.claude/skills/.trash and ~/.claude/accounts/.switch-data/skills/synced.
+~/.claude/skills/.trash, ~/.claude/plugins/synced and their copies under
+~/.claude/accounts/.switch-data.
 Switching accounts and new clear cache/my-closed-issues.json and
 mcp-needs-auth-cache.json under ~/.claude.
-Switching accounts and new also set syncClaudeAiSkills to false in
+Switching accounts and new also set syncClaudeAiSkills and syncClaudeAiPlugins to false in
 ~/.claude/settings.json. Selecting the active account leaves settings alone.
 
 Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
@@ -2154,8 +2155,10 @@ SWITCH_STORE="$ACCOUNTS_DIR/.switch-data"
 SWITCH_CACHES=(policy-limits.json policy-limits.json.stamp.json policy-limits.json.signature.json
     remote-settings.json remote-settings.json.signature.json remote-settings.json.synced-at cache/model-catalog
     cache/my-closed-issues.json mcp-needs-auth-cache.json)
-SKILL_CLEANUP_PATHS=("$CONFIG_DIR/skills/.trash" "$CONFIG_DIR/skills/synced" "$SWITCH_STORE/skills/synced")
-SWITCH_SYNC=(plugins/synced)
+# Synced skills and plugins are never kept: Claude Code downloads them again from claude.ai.
+SKILL_CLEANUP_PATHS=("$CONFIG_DIR/skills/.trash" "$CONFIG_DIR/skills/synced" "$SWITCH_STORE/skills/synced"
+    "$CONFIG_DIR/plugins/synced" "$SWITCH_STORE/plugins/synced")
+SYNC_SETTINGS='{"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false}'
 SWITCH_BUDDY=cc-plugin-buddy/buddies.json
 
 # Validate before prompts and re-read after Claude stops. Only replace the
@@ -2165,7 +2168,9 @@ skill_sync_settings() (
     _ccacc_shell_path "$file" file || return 1
     if [ -f "$file" ]; then
         jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null || return 1
-        if jq -e '.syncClaudeAiSkills == false' "$file" >/dev/null; then return 0; fi
+        if jq -e --argjson off "$SYNC_SETTINGS" '. as $s | all($off | keys[]; $s[.] == false)' "$file" >/dev/null; then
+            return 0
+        fi
     fi
     cleanup_parent_is_writable "$file" || return 1
     [ "$1" = apply ] || return 0
@@ -2173,9 +2178,9 @@ skill_sync_settings() (
     temp=$(mktemp "$CONFIG_DIR/.settings.XXXXXXXX") || return 1
     trap 'rm -f "$temp"' EXIT
     if [ -f "$file" ]; then
-        jq '.syncClaudeAiSkills = false' "$file" > "$temp" || return 1
+        jq --argjson off "$SYNC_SETTINGS" '. + $off' "$file" > "$temp" || return 1
     else
-        printf '%s\n' '{"syncClaudeAiSkills":false}' > "$temp" || return 1
+        jq -n --argjson off "$SYNC_SETTINGS" '$off' > "$temp" || return 1
     fi
     mv -f "$temp" "$file"
 )
@@ -2187,7 +2192,7 @@ check_skill_sync_settings() {
     }
 }
 
-# Only the live skills trash and synced copies (including legacy storage).
+# Only the live skills trash and synced skill/plugin copies (including legacy storage).
 skill_paths_safe() {
     local path found
     for path in "${SKILL_CLEANUP_PATHS[@]}"; do
@@ -2204,7 +2209,7 @@ clear_skill_paths() {
 
 switch_paths_safe() {
     skill_paths_safe || return 1
-    local root entry path kind found
+    local root entry path kind
     [ ! -d "$CONFIG_DIR/state" ] && [ ! -d "$SWITCH_STORE/state" ] || command -v shasum >/dev/null || return 1
     for entry in "${SWITCH_CACHES[@]}"; do
         kind=file
@@ -2214,16 +2219,13 @@ switch_paths_safe() {
         [ ! -e "$path" ] || cleanup_parent_is_writable "$path" || return 1
     done
     for root in "$CONFIG_DIR" "$SWITCH_STORE"; do
-        for entry in "${SWITCH_SYNC[@]}" state "$SWITCH_BUDDY"; do
+        for entry in state "$SWITCH_BUDDY"; do
             path="$root/$entry"
             kind=dir
             [ "$entry" != "$SWITCH_BUDDY" ] || kind=file
             _ccacc_shell_path "$path" "$kind" && cleanup_parent_is_writable "$path" || return 1
             [ -d "$path" ] || continue
             [ -r "$path" ] && [ -w "$path" ] && [ -x "$path" ] || return 1
-            if [ "$entry" != state ]; then
-                found=$(find "$path" ! -type d ! -type f -print) && [ -z "$found" ] || return 1
-            fi
         done
         for path in "$root/state"/lower-auto-showings-*.json; do
             [[ "${path##*/}" =~ ^lower-auto-showings-[[:xdigit:]]{16}\.json$ ]] || continue
@@ -2292,22 +2294,12 @@ switch_buddy() {
 switch_account_data() (
     # mkdir -p applies -m only to the last component, including on macOS.
     umask 077
-    local entry path id org bucket hash=''
+    local entry path id hash=''
     id=$(jq -r '.oauthAccount.accountUuid | strings | select(test("^[a-zA-Z0-9-]+$"))' "$1") || return 1
-    org=$(jq -r '.oauthAccount.organizationUuid | strings | select(test("^[a-zA-Z0-9-]+$"))' "$1") || return 1
     if [ -n "$id" ] && { [ -d "$CONFIG_DIR/state" ] || [ -d "$SWITCH_STORE/state" ]; }; then
         hash=$(printf '%s' "$id" | shasum -a 256) || return 1
         hash=${hash:0:16}
     fi
-    for entry in "${SWITCH_SYNC[@]}"; do
-        for path in "$CONFIG_DIR/$entry"/* "$CONFIG_DIR/$entry"/.[!.]* "$CONFIG_DIR/$entry"/..?*; do
-            [ ! -e "$path" ] || switch_collect "$path" || return 1
-        done
-        if [ -n "$id" ] && [ -n "$org" ]; then
-            bucket="${org}_$id"
-            switch_restore "$entry/$bucket" && switch_restore "$entry/.bucket-$bucket" || return 1
-        fi
-    done
     for path in "$CONFIG_DIR/state"/lower-auto-showings-*.json; do
         [[ "${path##*/}" =~ ^lower-auto-showings-[[:xdigit:]]{16}\.json$ ]] || continue
         switch_collect "$path" || return 1
@@ -2773,7 +2765,7 @@ cleanup_session_preflight() {
     if [ "${1:-}" != use ]; then
         skill_paths_safe || { echo "Error: Unsafe skill cleanup path; cleanup incomplete" >&2; return 1; }
         cleanup_paths+=("${SKILL_CLEANUP_PATHS[@]}")
-        for entry in "${SWITCH_SYNC[@]}" "$SWITCH_BUDDY"; do cleanup_paths+=("$CONFIG_DIR/$entry"); done
+        cleanup_paths+=("$CONFIG_DIR/$SWITCH_BUDDY")
     fi
     # Check the parent before expanding the glob, even if no files match.
     _ccacc_shell_path "$CONFIG_DIR/state" dir || {

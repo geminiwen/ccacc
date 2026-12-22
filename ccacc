@@ -1306,7 +1306,7 @@ handoff_confirm() {
     esac
 }
 
-# Move one file or folder of a handed-off session into the target stash. A copy
+# Move one file or folder of a handed-off session into the live folder. A copy
 # already there (left by an earlier handoff) is merged; the incoming one wins.
 handoff_move_extra() {
     local from=$1 to=$2
@@ -1325,8 +1325,8 @@ handoff_move_extra() {
 # (rewind), tasks and todos are named after the session ID, plans after the slug
 # in its transcript. Never fails the switch: the conversation has already moved.
 handoff_move_extras() {
-    local active=$1 name=$2 id=$3 transcript=$4 label path slug
-    local src="$ACCOUNTS_DIR/$active" dest="$ACCOUNTS_DIR/$name"
+    local active=$1 id=$2 transcript=$3 label path slug
+    local src="$ACCOUNTS_DIR/$active" dest="$CONFIG_DIR"
     {
         for label in file-history tasks todos plans; do
             for path in "$src/$label/$id" "$src/$label/$id"[-.]*; do
@@ -1346,57 +1346,42 @@ handoff_move_extras() {
     return 0
 }
 
-# Move the preflighted sessions out of the outgoing stash into the target stash,
-# rewriting ownership metadata. Runs after stash_paths and before unstash_paths.
-handoff_apply() {
-    local active=$1 name=$2 count=${#HANDOFF_SLUGS[@]} i slug id
-    [ "$count" -gt 0 ] || return 0
-    local src="$ACCOUNTS_DIR/$active/projects" dest="$ACCOUNTS_DIR/$name/projects"
-    for ((i = 0; i < count; i++)); do
-        slug=${HANDOFF_SLUGS[$i]}
-        id=${HANDOFF_SESSIONS[$i]}
-        local src_file="$src/$slug/$id.jsonl" src_dir="$src/$slug/$id"
-        local dest_dir="$dest/$slug" dest_file="$dest/$slug/$id.jsonl" dest_sibling="$dest/$slug/$id"
-        local temp mode
-        [ -f "$src_file" ] && [ ! -L "$src_file" ] || {
-            echo "Error: --allow-handoff source is missing: $src_file; the switch is incomplete" >&2
-            return 1
-        }
-        if [ -e "$src_dir" ] || [ -L "$src_dir" ]; then
-            if [ -L "$src_dir" ] || [ ! -d "$src_dir" ] || ! handoff_rewrite_tree "$src_dir"; then
-                echo "Error: --allow-handoff could not rewrite session folder: $src_dir; the switch is incomplete" >&2
-                return 1
-            fi
-        fi
-        mode=$(stat -f '%Lp' "$src_file" 2>/dev/null) || {
-            echo "Error: --allow-handoff could not inspect: $src_file; the switch is incomplete" >&2
-            return 1
-        }
-        temp=$(umask 077; mktemp "$src/$slug/.ccacc-handoff.XXXXXXXX") || {
-            echo "Error: --allow-handoff could not stage: $src_file; the switch is incomplete" >&2
-            return 1
-        }
-        if ! handoff_filter "$src_file" > "$temp" || ! chmod "$mode" "$temp"; then
-            rm -f "$temp"
-            echo "Error: --allow-handoff could not rewrite: $src_file; the switch is incomplete" >&2
-            return 1
-        fi
-        if ! mkdir -p "$dest_dir" || ! mv -f "$temp" "$src_file" || ! mv -f "$src_file" "$dest_file"; then
-            rm -f "$temp"
-            echo "Error: --allow-handoff could not move: $src_file; the switch is incomplete" >&2
-            return 1
-        fi
-        if [ -e "$src_dir" ] || [ -L "$src_dir" ]; then
-            if ! mv "$src_dir" "$dest_sibling"; then
-                echo "Error: --allow-handoff could not move session folder: $src_dir; the switch is incomplete" >&2
-                return 1
-            fi
-        fi
-        handoff_move_extras "$active" "$name" "$id" "$dest_file"
-        rmdir "$src/$slug" 2>/dev/null || :
-    done
+# Move one session out of the outgoing stash into the live projects folder,
+# rewriting its ownership metadata.
+handoff_move_session() {
+    local active=$1 slug=$2 id=$3 temp mode
+    local src="$ACCOUNTS_DIR/$active/projects/$slug" dest="$CONFIG_DIR/projects/$slug"
+    if [ ! -f "$src/$id.jsonl" ] || [ -L "$src/$id.jsonl" ] || [ -L "$src/$id" ]; then return 1; fi
+    if [ -e "$dest/$id.jsonl" ] || [ -L "$dest/$id.jsonl" ] || [ -e "$dest/$id" ] || [ -L "$dest/$id" ]; then return 1; fi
+    if [ -e "$src/$id" ]; then handoff_rewrite_tree "$src/$id" || return 1; fi
+    mode=$(stat -f '%Lp' "$src/$id.jsonl" 2>/dev/null) || return 1
+    temp=$(umask 077; mktemp "$src/.ccacc-handoff.XXXXXXXX") || return 1
+    if ! handoff_filter "$src/$id.jsonl" > "$temp" || ! chmod "$mode" "$temp" ||
+        ! mkdir -p "$dest" || ! mv -f "$temp" "$dest/$id.jsonl"; then
+        rm -f "$temp"
+        return 1
+    fi
+    rm -f "$src/$id.jsonl"
+    if [ -e "$src/$id" ]; then mv "$src/$id" "$dest/$id" || return 1; fi
+    handoff_move_extras "$active" "$id" "$dest/$id.jsonl"
     rmdir "$src" 2>/dev/null || :
-    return 0
+}
+
+# Hand the preflighted sessions over, once the target is fully active: whatever
+# cannot move stays in the outgoing stash, and the switch itself is complete.
+handoff_apply() {
+    local active=$1 name=$2 count=${#HANDOFF_SESSIONS[@]} i moved=0
+    [ "$count" -gt 0 ] || return 0
+    echo "Moving $count session$([ "$count" -eq 1 ] || echo s) to '$name'..." >&2
+    for ((i = 0; i < count; i++)); do
+        if handoff_move_session "$active" "${HANDOFF_SLUGS[$i]}" "${HANDOFF_SESSIONS[$i]}"; then
+            moved=$((moved + 1))
+        else
+            echo "Warning: Could not hand off session ${HANDOFF_SESSIONS[$i]}; it stays with '$active'" >&2
+        fi
+    done
+    rmdir "$ACCOUNTS_DIR/$active/projects" 2>/dev/null || :
+    if [ "$moved" -gt 0 ]; then ok "Handed off $moved session$([ "$moved" -eq 1 ] || echo s) to ${name}" >&2; fi
 }
 
 # Function to back up the current account (Claude login + account-bound keys) as <name>.
@@ -2814,16 +2799,19 @@ use_command() (
     migrate_encrypted_backups || return 1
     stop_claude || return 1
     switch_paths_safe || return 1
+    # Again, now that Claude can no longer add sessions: those opened since the
+    # first check move too.
+    if [ -n "$allow_handoff" ]; then handoff_preflight "$active" "$name" || return 1; fi
     note_device_keys
     if [ -n "$active" ]; then backup_active || return 1; fi
     check_skill_sync_settings || return 1
+    # Ctrl-C or a closed terminal from here on would leave one account's login with the other's files,
+    # and the next use would then back up the wrong login over the old account.
+    trap '' HUP INT TERM
     load_account "$name" || return 1
     switch_account_data "$ACCOUNTS_DIR/$name.json" || return 1
     if [ -n "$active" ]; then
         stash_paths "$active" || return 1
-        if [ -n "$allow_handoff" ]; then
-            handoff_apply "$active" "$name" || return 1
-        fi
         report_outgoing_backup "$active" "$verbose"
     fi
     unstash_paths "$name" || return 1
@@ -2834,9 +2822,9 @@ use_command() (
     rm -f "$UNNAMED_SESSION_FILE" || return 1
     skill_sync_settings apply || return 1
     clear_skill_paths || return 1
-    if [ -n "$allow_handoff" ] && [ "${#HANDOFF_SLUGS[@]}" -gt 0 ]; then
-        ok "Handed off ${#HANDOFF_SLUGS[@]} session$([ "${#HANDOFF_SLUGS[@]}" -eq 1 ] || echo s) to ${name}" >&2
-    fi
+    if [ -n "$allow_handoff" ]; then handoff_apply "$active" "$name"; fi
+    trap - HUP TERM
+    trap 'exit 130' INT
     ok "Switched to ${name} ($(current_email))"
     # Only after a real, complete switch; they cannot undo it or fail use.
     run_post_use_hooks "$post_use_hooks" "$name" "$active" "$zone" "$mode" || :

@@ -249,6 +249,41 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("1 session will move to 'tokyo' and be marked as owned by Tokyo Org", stderr)
         self.assertEqual((self.accounts / ".active").read_text(), "tokyo\n")
 
+    def test_interrupt_while_moving_loses_nothing(self):
+        mine, _ = self.write_extras()
+        # Ctrl-C reaches ccacc while the first transcript is being rewritten.
+        self.mocks += """
+eval "$(declare -f handoff_filter | sed '1s/handoff_filter/real_filter/')"
+handoff_filter() { /bin/bash -c 'kill -INT "$PPID"; kill -INT '"$$"; real_filter "$1"; }
+"""
+        result = self.switch()
+        self.assertIn("Handed off 1 session", result.stderr)
+        self.assertEqual((self.accounts / ".active").read_text(), "tokyo\n")
+        self.assertTrue((self.projects / SLUG / (SESSION_A + ".jsonl")).exists())
+        self.assertEqual((self.home / ".claude" / mine[0]).read_text(), "sydney " + mine[0])
+        self.assertIn("old@example.com", (self.accounts / "sydney.json").read_text())
+
+    def test_session_that_cannot_move_stays_and_the_switch_completes(self):
+        self.mocks += "\nhandoff_filter() { return 1; }\n"
+        result = self.switch()
+        self.assertIn(f"Could not hand off session {SESSION_A}; it stays with 'sydney'", result.stderr)
+        self.assertNotIn("Handed off", result.stderr)
+        self.assertEqual((self.accounts / ".active").read_text(), "tokyo\n")
+        stash = self.accounts / "sydney/projects" / SLUG
+        self.assertEqual((stash / (SESSION_A + ".jsonl")).read_text(), "\n".join(self.main_lines) + "\n")
+        self.assertEqual(list(self.home.rglob(".ccacc-handoff.*")), [])
+
+    def test_session_opened_before_claude_closes_moves_too(self):
+        late = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        folder = self.projects / SLUG
+        self.mocks += f"""
+eval "$(declare -f stop_claude | sed '1s/stop_claude/real_stop/')"
+stop_claude() {{ cp "{folder}/{SESSION_A}.jsonl" "{folder}/{late}.jsonl"; real_stop "$@"; }}
+"""
+        result = self.switch()
+        self.assertIn("Handed off 2 sessions", result.stderr)
+        self.assertTrue((folder / (late + ".jsonl")).exists())
+
     def test_no_question_without_a_terminal_or_with_close_claude(self):
         result = self.switch("tokyo --close-claude --allow-handoff")
         self.assertIn("owned by Tokyo Org", result.stderr)

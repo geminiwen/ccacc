@@ -1288,6 +1288,24 @@ handoff_preflight() {
     return 0
 }
 
+# Say what use --allow-handoff is about to do, and ask on a terminal. Rewriting
+# the ownership also silences Claude Code's own question about continuing a
+# conversation under another account, so that warning is given here instead.
+# --close-claude and noninteractive callers have already confirmed: no question.
+handoff_confirm() {
+    local name=$1 close_claude=$2 count=${#HANDOFF_SESSIONS[@]} org answer=''
+    [ "$count" -gt 0 ] || return 0
+    org=$(jq -r '.oauthAccount.organizationName | strings | gsub("[[:cntrl:]]"; "")' "$ACCOUNTS_DIR/$name.json" 2>/dev/null) || org=''
+    echo "Handoff: $count session$([ "$count" -eq 1 ] || echo s) will move to '$name' and be marked as owned by ${org:-its organization}, whose admins may be able to read them." >&2
+    if [ -n "$close_claude" ] || [ ! -t 0 ] || [ ! -t 2 ]; then return 0; fi
+    printf 'Hand them off? (y/N) ' >&2
+    read_tty_answer || answer=''
+    case "$answer" in
+        y|Y|[yY][eE][sS]) ;;
+        *) echo "Cancelled; nothing changed." >&2; return 1 ;;
+    esac
+}
+
 # Move one file or folder of a handed-off session into the target stash. A copy
 # already there (left by an earlier handoff) is merged; the incoming one wins.
 handoff_move_extra() {
@@ -2725,6 +2743,7 @@ use_command() (
     # process stop or account change.
     if [ -n "$allow_handoff" ]; then
         handoff_preflight "$active" "$name" || return 1
+        handoff_confirm "$name" "$close_claude" || return 1
     fi
     if [ "$active" != "$name" ] && [ -z "$active" ] && ! clean_unnamed_session; then
         # Launching Claude after 'new' and quitting at its login screen leaves

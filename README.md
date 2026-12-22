@@ -182,8 +182,11 @@ changing nothing, when the outgoing login or the target profile has no saved
 account identity, when no saved account is active, when the selected account is
 already active, or when a target session path already exists or is unsafe (such
 as a symlink). Handed-off conversations become part of the target account's
-history: that organization's admins may be able to read them, as Claude Code
-warns when continuing a conversation under another account.
+history: that organization's admins may be able to read them. Because ownership is
+rewritten, Claude Code no longer asks before continuing them under another account;
+ccacc says how many sessions move and to which organization, and on a terminal asks
+`Hand them off? (y/N)` first. No/blank/EOF cancels the switch. `--close-claude` and
+noninteractive use print the notice without asking.
 
 On a terminal, use asks `YOLO? (y/N)` unless `--yolo` or `--no-yolo` is explicit
 (or `alwaysYOLO` is set, see below). No/blank/EOF chooses normal permissions;

@@ -94,7 +94,7 @@ class UseConfirmationTests(unittest.TestCase):
         return self.fixture.run_process(["/bin/bash", "-c", self.mocks + "\n" + body],
                                         success=success, stdin=stdin)
 
-    def run_pty(self, args, yolo_answer=None):
+    def run_pty(self, args, yolo_answer=None, prompt=b"YOLO? (y/N) "):
         code = self.mocks + "\nmain use " + shlex.join(args)
         stdout = self.fixture.fixture / "pty.stdout"
         before = self.snapshot()
@@ -116,7 +116,7 @@ class UseConfirmationTests(unittest.TestCase):
                         data += os.read(master, 65536)
                     except OSError:
                         pass
-                if not yolo_sent and b"YOLO? (y/N) " in data:
+                if not yolo_sent and prompt in data:
                     self.assertIsNotNone(yolo_answer, data.decode(errors="replace"))
                     self.assertEqual(self.snapshot(), before)
                     self.assertEqual(self.operations(), [])

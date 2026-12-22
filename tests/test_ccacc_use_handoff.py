@@ -31,7 +31,7 @@ def borrow(source, names):
     return decorate
 
 
-@borrow(confirmation.UseConfirmationTests, ("snapshot", "operations", "run_body"))
+@borrow(confirmation.UseConfirmationTests, ("snapshot", "operations", "run_body", "run_pty"))
 class HandoffTests(unittest.TestCase):
     def setUp(self):
         confirmation.UseConfirmationTests.setUp(self)
@@ -110,7 +110,8 @@ class HandoffTests(unittest.TestCase):
     def write_profile(self, name, account, org, email, token):
         (self.accounts / (name + ".json")).write_text(json.dumps({
             "userID": name + "-id",
-            "oauthAccount": {"accountUuid": account, "organizationUuid": org, "emailAddress": email},
+            "oauthAccount": {"accountUuid": account, "organizationUuid": org, "emailAddress": email,
+                             "organizationName": name.title() + " Org"},
         }))
         (self.accounts / (name + ".credentials")).write_text(json.dumps({
             "claudeAiOauth": {"accessToken": token, "accountUuid": account, "organizationUuid": org},
@@ -233,6 +234,25 @@ class HandoffTests(unittest.TestCase):
         for name in mine + others:
             self.assertFalse((self.home / ".claude" / name).exists(), name)
             self.assertEqual((self.accounts / "sydney" / name).read_text(), "sydney " + name)
+
+    def test_terminal_asks_before_handing_off(self):
+        args, prompt = ["tokyo", "--no-yolo", "--allow-handoff"], b"Hand them off? (y/N) "
+        before = self.snapshot()
+        for answer in (b"\n", b"n\n"):
+            status, stderr, _ = self.run_pty(args, yolo_answer=answer, prompt=prompt)
+            self.assertEqual(status, 1, stderr)
+            self.assertIn("Cancelled; nothing changed", stderr)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.operations(), [])
+        status, stderr, _ = self.run_pty(args, yolo_answer=b"y\n", prompt=prompt)
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("1 session will move to 'tokyo' and be marked as owned by Tokyo Org", stderr)
+        self.assertEqual((self.accounts / ".active").read_text(), "tokyo\n")
+
+    def test_no_question_without_a_terminal_or_with_close_claude(self):
+        result = self.switch("tokyo --close-claude --allow-handoff")
+        self.assertIn("owned by Tokyo Org", result.stderr)
+        self.assertNotIn("Hand them off?", result.stderr)
 
     def test_refuses_without_target_identity(self):
         (self.accounts / "tokyo.json").write_text('{"userID":"target-id"}')

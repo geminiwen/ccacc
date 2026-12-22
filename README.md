@@ -164,7 +164,25 @@ archived path. Named noninteractive switches need no backup confirmation:
 ccacc use work --no-yolo
 ccacc use work --yolo
 ccacc use work --no-yolo --verbose
+ccacc use work --no-yolo --allow-handoff
 ```
+
+`--allow-handoff` is opt-in and off by default. When switching from the active
+saved account to a different one, it hands the active account's sessions to the
+target: transcripts under `~/.claude/projects` whose `session-owner` record
+belongs to the outgoing account are rewritten to the target's account and
+organization IDs (including `credential_org` attachments and
+`preCompactOrganizations` compaction records, and `*.jsonl` files inside each
+session's sibling folder such as subagent transcripts), then moved out of the
+outgoing stash into the target stash so the target can resume them. Sessions
+owned by an environment token, another account or with no owner record, and
+project `memory/` folders, stay with the outgoing account. The switch refuses,
+changing nothing, when the outgoing login or the target profile has no saved
+account identity, when no saved account is active, when the selected account is
+already active, or when a target session path already exists or is unsafe (such
+as a symlink). Handed-off conversations become part of the target account's
+history: that organization's admins may be able to read them, as Claude Code
+warns when continuing a conversation under another account.
 
 On a terminal, use asks `YOLO? (y/N)` unless `--yolo` or `--no-yolo` is explicit
 (or `alwaysYOLO` is set, see below). No/blank/EOF chooses normal permissions;
@@ -367,7 +385,7 @@ profiles the list is empty: `{"version":1,"active":null,"accounts":[]}`.
 | Operation | Saved or moved data |
 | --- | --- |
 | `save <name>` | Creates a new profile or refreshes the active one; other existing names are refused. Only `claudeAiOauth` goes into `<name>.credentials`; account-bound `~/.claude.json` fields go into `<name>.json`. Save also records the independently chosen timezone and optional Surge policies. Live directories stay in place. |
-| `use <name>` | Updates the outgoing login/config backup, moves its account directories into `~/.claude/accounts/<outgoing>/`, and restores the target's saved login/config and directory stash. Saved timezone and Surge choices stay unchanged. |
+| `use <name>` | Updates the outgoing login/config backup, moves its account directories into `~/.claude/accounts/<outgoing>/`, and restores the target's saved login/config and directory stash. Saved timezone and Surge choices stay unchanged. With `--allow-handoff`, sessions owned by the outgoing account move to the target instead, with their ownership IDs rewritten. |
 | `new` | Never creates a named profile. If the current login matches the active profile, it first refreshes that profile's login/config backup (like `use` does for the outgoing account) without asking. If nobody is logged in and no profile is active, it cleans without asking. Otherwise (logged out while a profile is active, a login that does not match the active profile, or a login with no active profile) it asks for confirmation first and never updates any saved profile. It then logs out and resets account state. Archive paths move into the matching active profile's stash; unmatched/unnamed paths are cleared. |
 
 ccacc writes the `Claude Code-credentials` keychain item the same way Claude Code

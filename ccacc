@@ -170,6 +170,10 @@ Commands:
   current               Show the current Claude account
   save <name>           Save the current account
   use [name] [-v]       Switch to a saved account (-v lists every backed-up path)
+  use <name> --allow-handoff
+                        Hand the active account's sessions to the target account:
+                        rewrite their ownership IDs and move them over (opt-in;
+                        the conversation history becomes visible to the target)
   use <name> --close-claude
                         Close a running Claude Code without asking (the caller
                         already confirmed); never prompts, works without a terminal
@@ -1126,6 +1130,213 @@ unstash_paths() {
             mv "$stash/$label" "$path" || return 1
         fi
     done
+}
+
+# Read "accountUuid<TAB>organizationUuid" from a saved or live Claude config.
+# Fails when either identifier is missing or malformed.
+handoff_identity() {
+    jq -er '
+        (.oauthAccount.accountUuid // "") as $account
+        | (.oauthAccount.organizationUuid // "") as $org
+        | select(($account | type) == "string" and ($org | type) == "string"
+            and ($account | test("^[A-Za-z0-9-]+$")) and ($org | test("^[A-Za-z0-9-]+$")))
+        | [$account, $org] | @tsv
+    ' "$1" 2>/dev/null
+}
+
+# Print a transcript with its session-ownership metadata rewritten from the
+# outgoing to the incoming account. Non-ownership lines are passed through as
+# raw bytes, so user content that happens to mention an identifier is untouched.
+handoff_filter() {
+    jq -Rr --arg old_account "$HANDOFF_OLD_ACCOUNT" --arg old_org "$HANDOFF_OLD_ORG" \
+        --arg new_account "$HANDOFF_NEW_ACCOUNT" --arg new_org "$HANDOFF_NEW_ORG" '
+        def rewrite:
+            if type != "object" then .
+            elif .type == "session-owner"
+                and (((.accountUuid // "") == $old_account and $old_account != "")
+                     or ($old_org != "" and (.organizationUuid // "") == $old_org)) then
+                .accountUuid = $new_account
+                | (if $new_org != "" then .organizationUuid = $new_org else . end)
+            elif .type == "attachment"
+                and (.attachment | type) == "object"
+                and .attachment.type == "credential_org"
+                and $old_org != "" and $new_org != ""
+                and (.attachment.organizationUuid // "") == $old_org then
+                .attachment.organizationUuid = $new_org
+            elif .type == "system" and .subtype == "compact_boundary"
+                and (.compactMetadata.preCompactOrganizations | type) == "array"
+                and $old_org != "" and $new_org != "" and $old_org != $new_org then
+                .compactMetadata.preCompactOrganizations |= (
+                    [.[] | if . == $old_org then $new_org else . end]
+                    | reduce .[] as $item ([]; if index($item) then . else . + [$item] end))
+            else . end;
+        . as $raw
+        | if test("\"session-owner\"|\"credential_org\"|\"compact_boundary\"") then
+            try (fromjson as $row | ($row | rewrite) as $changed
+                 | if $changed == $row then $raw else ($changed | tojson) end)
+            catch $raw
+          else $raw end
+    ' "$1"
+}
+
+# Atomically rewrite one JSONL transcript in place, keeping its file mode.
+handoff_rewrite_file() {
+    local file=$1 dir base temp mode
+    dir=${file%/*}
+    base=${file##*/}
+    mode=$(stat -f '%Lp' "$file" 2>/dev/null) || return 1
+    temp=$(umask 077; mktemp "$dir/.ccacc-handoff.XXXXXXXX") || return 1
+    if handoff_filter "$file" > "$temp" && chmod "$mode" "$temp" && mv -f "$temp" "$file"; then
+        return 0
+    fi
+    rm -f "$temp"
+    return 1
+}
+
+# Rewrite every JSONL transcript under a session's sibling folder (subagents).
+handoff_rewrite_tree() {
+    local dir=$1 path failed=''
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        handoff_rewrite_file "$path" || { failed=yes; break; }
+    done < <(find "$dir" -type f -name '*.jsonl' -print 2>/dev/null)
+    [ -z "$failed" ]
+}
+
+# Read-only preflight for use --allow-handoff. Collects, into HANDOFF_SLUGS and
+# HANDOFF_SESSIONS, the live sessions owned by the outgoing account that will
+# move to the target, and refuses unsafe paths or collisions before any change.
+handoff_preflight() {
+    local active=$1 name=$2 identity old_account old_org new_account new_org
+    local live="$CONFIG_DIR/projects" target="$ACCOUNTS_DIR/$name/projects"
+    local slug_dir file slug id sibling dest_file dest_sibling owners row account org eligible
+
+    HANDOFF_OLD_ACCOUNT='' HANDOFF_OLD_ORG='' HANDOFF_NEW_ACCOUNT='' HANDOFF_NEW_ORG=''
+    HANDOFF_SLUGS=() HANDOFF_SESSIONS=()
+    if [ -z "$active" ]; then
+        echo "Error: --allow-handoff needs an active saved account to hand off from; account unchanged" >&2
+        return 1
+    fi
+    if [ "$active" = "$name" ]; then
+        echo "Error: --allow-handoff needs a different saved account to switch to; account unchanged" >&2
+        return 1
+    fi
+    identity=$(handoff_identity "$CLAUDE_JSON") || {
+        echo "Error: Current login has no account identity for --allow-handoff; account unchanged" >&2
+        return 1
+    }
+    IFS=$'\t' read -r old_account old_org <<< "$identity"
+    identity=$(handoff_identity "$ACCOUNTS_DIR/$name.json") || {
+        echo "Error: Account '$name' has no account identity for --allow-handoff; account unchanged" >&2
+        return 1
+    }
+    IFS=$'\t' read -r new_account new_org <<< "$identity"
+    HANDOFF_OLD_ACCOUNT=$old_account HANDOFF_OLD_ORG=$old_org
+    HANDOFF_NEW_ACCOUNT=$new_account HANDOFF_NEW_ORG=$new_org
+
+    _ccacc_shell_path "$live" dir && _ccacc_shell_path "$target" dir || {
+        echo "Error: Unsafe projects path for --allow-handoff; account unchanged" >&2
+        return 1
+    }
+    [ -e "$live" ] || [ -L "$live" ] || return 0
+    [ -d "$live" ] || {
+        echo "Error: Unsafe projects path for --allow-handoff; account unchanged" >&2
+        return 1
+    }
+    for slug_dir in "$live"/*; do
+        [ -d "$slug_dir" ] || continue
+        _ccacc_shell_path "$slug_dir" dir || {
+            echo "Error: Unsafe projects path for --allow-handoff; account unchanged" >&2
+            return 1
+        }
+        slug=${slug_dir##*/}
+        for file in "$slug_dir"/*.jsonl; do
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            owners=$(jq -Rr 'fromjson? | select(type == "object" and .type == "session-owner")
+                | [(.accountUuid // ""), (.organizationUuid // "")] | @tsv' "$file" 2>/dev/null) || continue
+            [ -n "$owners" ] || continue
+            eligible=yes
+            while IFS=$'\t' read -r account org; do
+                [ "$account" = "$HANDOFF_OLD_ACCOUNT" ] || eligible=no
+            done <<< "$owners"
+            [ "$eligible" = yes ] || continue
+            id=${file##*/}
+            id=${id%.jsonl}
+            sibling="$slug_dir/$id"
+            dest_file="$target/$slug/$id.jsonl"
+            dest_sibling="$target/$slug/$id"
+            _ccacc_shell_path "$target/$slug" dir || {
+                echo "Error: Unsafe handoff target path; account unchanged" >&2
+                return 1
+            }
+            if [ -e "$dest_file" ] || [ -L "$dest_file" ] || [ -e "$dest_sibling" ] || [ -L "$dest_sibling" ]; then
+                echo "Error: --allow-handoff target already exists: $dest_file; account unchanged" >&2
+                return 1
+            fi
+            if [ -e "$sibling" ] || [ -L "$sibling" ]; then
+                if [ -L "$sibling" ] || [ ! -d "$sibling" ] || ! _ccacc_shell_path "$sibling" dir \
+                    || [ -n "$(find "$sibling" -type l -print 2>/dev/null | head -n 1)" ]; then
+                    echo "Error: Unsafe session folder for --allow-handoff: $sibling; account unchanged" >&2
+                    return 1
+                fi
+            fi
+            HANDOFF_SLUGS[${#HANDOFF_SLUGS[@]}]="$slug"
+            HANDOFF_SESSIONS[${#HANDOFF_SESSIONS[@]}]="$id"
+        done
+    done
+    return 0
+}
+
+# Move the preflighted sessions out of the outgoing stash into the target stash,
+# rewriting ownership metadata. Runs after stash_paths and before unstash_paths.
+handoff_apply() {
+    local active=$1 name=$2 count=${#HANDOFF_SLUGS[@]} i slug id
+    [ "$count" -gt 0 ] || return 0
+    local src="$ACCOUNTS_DIR/$active/projects" dest="$ACCOUNTS_DIR/$name/projects"
+    for ((i = 0; i < count; i++)); do
+        slug=${HANDOFF_SLUGS[$i]}
+        id=${HANDOFF_SESSIONS[$i]}
+        local src_file="$src/$slug/$id.jsonl" src_dir="$src/$slug/$id"
+        local dest_dir="$dest/$slug" dest_file="$dest/$slug/$id.jsonl" dest_sibling="$dest/$slug/$id"
+        local temp mode
+        [ -f "$src_file" ] && [ ! -L "$src_file" ] || {
+            echo "Error: --allow-handoff source is missing: $src_file; the switch is incomplete" >&2
+            return 1
+        }
+        if [ -e "$src_dir" ] || [ -L "$src_dir" ]; then
+            if [ -L "$src_dir" ] || [ ! -d "$src_dir" ] || ! handoff_rewrite_tree "$src_dir"; then
+                echo "Error: --allow-handoff could not rewrite session folder: $src_dir; the switch is incomplete" >&2
+                return 1
+            fi
+        fi
+        mode=$(stat -f '%Lp' "$src_file" 2>/dev/null) || {
+            echo "Error: --allow-handoff could not inspect: $src_file; the switch is incomplete" >&2
+            return 1
+        }
+        temp=$(umask 077; mktemp "$src/$slug/.ccacc-handoff.XXXXXXXX") || {
+            echo "Error: --allow-handoff could not stage: $src_file; the switch is incomplete" >&2
+            return 1
+        }
+        if ! handoff_filter "$src_file" > "$temp" || ! chmod "$mode" "$temp"; then
+            rm -f "$temp"
+            echo "Error: --allow-handoff could not rewrite: $src_file; the switch is incomplete" >&2
+            return 1
+        fi
+        if ! mkdir -p "$dest_dir" || ! mv -f "$temp" "$src_file" || ! mv -f "$src_file" "$dest_file"; then
+            rm -f "$temp"
+            echo "Error: --allow-handoff could not move: $src_file; the switch is incomplete" >&2
+            return 1
+        fi
+        if [ -e "$src_dir" ] || [ -L "$src_dir" ]; then
+            if ! mv "$src_dir" "$dest_sibling"; then
+                echo "Error: --allow-handoff could not move session folder: $src_dir; the switch is incomplete" >&2
+                return 1
+            fi
+        fi
+        rmdir "$src/$slug" 2>/dev/null || :
+    done
+    rmdir "$src" 2>/dev/null || :
+    return 0
 }
 
 # Function to back up the current account (Claude login + account-bound keys) as <name>.
@@ -2407,7 +2618,7 @@ switch_account_data() (
 # Function to switch to a saved account
 use_command() (
     local name='' name_seen=false zone active mode=false answer='' staged_mode='' mode_option='' status
-    local always_yolo post_use_hooks leftovers discard='' verbose='' close_claude=''
+    local always_yolo post_use_hooks leftovers discard='' verbose='' close_claude='' allow_handoff=''
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -v|--verbose) verbose=--verbose ;;
@@ -2415,10 +2626,12 @@ use_command() (
                 [ -z "$mode_option" ] || { echo "Error: Duplicate or conflicting launch mode options" >&2; return 1; }
                 mode_option="$1"
                 if [ "$1" = --yolo ]; then mode=true; fi ;;
+            # Opt-in handoff of the outgoing account's sessions; off by default.
+            --allow-handoff) allow_handoff=yes ;;
             # The caller already agreed to close Claude Code: ask nothing, and
             # refuse instead of reaching any other question.
             --close-claude) close_claude=yes ;;
-            -*) echo "Error: Unknown use option '$1'; expected --yolo, --no-yolo or --verbose, and --close-claude with a name" >&2; return 1 ;;
+            -*) echo "Error: Unknown use option '$1'; expected --yolo, --no-yolo or --verbose, --allow-handoff, and --close-claude with a name" >&2; return 1 ;;
             *)
                 [ "$name_seen" = false ] || { echo "Error: use accepts at most one account name" >&2; return 1; }
                 check_name "$1" >&2 || return 1
@@ -2466,6 +2679,11 @@ use_command() (
         check_skill_sync_settings || return 1
         switch_paths_safe
     fi || { echo "Error: Unsafe account data path; account unchanged" >&2; return 1; }
+    # Opt-in session handoff is fully preflighted here, before any prompt,
+    # process stop or account change.
+    if [ -n "$allow_handoff" ]; then
+        handoff_preflight "$active" "$name" || return 1
+    fi
     if [ "$active" != "$name" ] && [ -z "$active" ] && ! clean_unnamed_session; then
         # Launching Claude after 'new' and quitting at its login screen leaves
         # files that belong to no account. Only that safe logged-out state may
@@ -2542,6 +2760,9 @@ use_command() (
     switch_account_data "$ACCOUNTS_DIR/$name.json" || return 1
     if [ -n "$active" ]; then
         stash_paths "$active" || return 1
+        if [ -n "$allow_handoff" ]; then
+            handoff_apply "$active" "$name" || return 1
+        fi
         report_outgoing_backup "$active" "$verbose"
     fi
     unstash_paths "$name" || return 1
@@ -2552,6 +2773,9 @@ use_command() (
     rm -f "$UNNAMED_SESSION_FILE" || return 1
     skill_sync_settings apply || return 1
     clear_skill_paths || return 1
+    if [ -n "$allow_handoff" ] && [ "${#HANDOFF_SLUGS[@]}" -gt 0 ]; then
+        ok "Handed off ${#HANDOFF_SLUGS[@]} session$([ "${#HANDOFF_SLUGS[@]}" -eq 1 ] || echo s) to ${name}" >&2
+    fi
     ok "Switched to ${name} ($(current_email))"
     # Only after a real, complete switch; they cannot undo it or fail use.
     run_post_use_hooks "$post_use_hooks" "$name" "$active" "$zone" "$mode" || :

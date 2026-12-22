@@ -190,6 +190,50 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual((self.accounts / "sydney/projects" / SLUG / SESSION_A / "subagents/agent-1.jsonl").read_text(),
                          "\n".join(self.agent_lines) + "\n")
 
+    def write_extras(self):
+        """Per-session data outside projects/: SESSION_A's (moves) and another session's (stays)."""
+        transcript = self.projects / SLUG / (SESSION_A + ".jsonl")
+        with transcript.open("a") as stream:
+            stream.write(compact({"type": "user", "slug": "calm-blue-fox"}) + "\n")
+        mine = [f"file-history/{SESSION_A}/abc@v2", f"tasks/{SESSION_A}/1.json",
+                f"todos/{SESSION_A}-agent-{SESSION_A}.json", "plans/calm-blue-fox.md",
+                "plans/calm-blue-fox-agent-1.md"]
+        # A longer slug that only starts the same belongs to another session.
+        others = ["file-history/other-account/abc@v1", "tasks/other-account/1.json",
+                  "todos/other-account.json", "plans/calm-blue-fox-of-other.md"]
+        plans = self.home / ".claude/plans"
+        if plans.is_symlink():
+            plans.unlink()  # the shared fixture's dangling link
+        for name in mine + others:
+            path = self.home / ".claude" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("sydney " + name)
+        return mine, others
+
+    def test_handoff_moves_session_extras(self):
+        mine, others = self.write_extras()
+        # Left in the target by an earlier handoff: merged, the incoming copy wins.
+        stale = self.accounts / "tokyo/file-history" / SESSION_A
+        stale.mkdir(parents=True)
+        (stale / "abc@v1").write_text("earlier")
+        (stale / "abc@v2").write_text("stale")
+        result = self.switch()
+        self.assertNotIn("Could not hand off", result.stderr)
+        for name in mine:
+            self.assertEqual((self.home / ".claude" / name).read_text(), "sydney " + name)
+            self.assertFalse((self.accounts / "sydney" / name).exists(), name)
+        self.assertEqual((self.home / ".claude/file-history" / SESSION_A / "abc@v1").read_text(), "earlier")
+        for name in others:
+            self.assertFalse((self.home / ".claude" / name).exists(), name)
+            self.assertEqual((self.accounts / "sydney" / name).read_text(), "sydney " + name)
+
+    def test_session_extras_stay_without_handoff(self):
+        mine, others = self.write_extras()
+        self.switch("tokyo --no-yolo")
+        for name in mine + others:
+            self.assertFalse((self.home / ".claude" / name).exists(), name)
+            self.assertEqual((self.accounts / "sydney" / name).read_text(), "sydney " + name)
+
     def test_refuses_without_target_identity(self):
         (self.accounts / "tokyo.json").write_text('{"userID":"target-id"}')
         before = self.snapshot()

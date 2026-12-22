@@ -172,7 +172,8 @@ Commands:
   use [name] [-v]       Switch to a saved account (-v lists every backed-up path)
   use <name> --allow-handoff
                         Hand the active account's sessions to the target account:
-                        rewrite their ownership IDs and move them over (opt-in;
+                        rewrite their ownership IDs and move them over with their
+                        file history, tasks, todos and plans (opt-in;
                         the conversation history becomes visible to the target)
   use <name> --close-claude
                         Close a running Claude Code without asking (the caller
@@ -1287,6 +1288,46 @@ handoff_preflight() {
     return 0
 }
 
+# Move one file or folder of a handed-off session into the target stash. A copy
+# already there (left by an earlier handoff) is merged; the incoming one wins.
+handoff_move_extra() {
+    local from=$1 to=$2
+    if [ -L "$from" ] || [ -L "$to" ]; then return 1; fi
+    mkdir -p -m 700 "${to%/*}" || return 1
+    if [ -d "$from" ] && [ -d "$to" ]; then
+        cp -RPp "$from/." "$to/" && rm -rf "${from:?}"
+    elif [ -d "$from" ] || [ -d "$to" ]; then
+        [ ! -e "$to" ] && mv "$from" "$to"
+    else
+        mv -f "$from" "$to"
+    fi
+}
+
+# Move what belongs to one handed-off session outside projects/: file-history
+# (rewind), tasks and todos are named after the session ID, plans after the slug
+# in its transcript. Never fails the switch: the conversation has already moved.
+handoff_move_extras() {
+    local active=$1 name=$2 id=$3 transcript=$4 label path slug
+    local src="$ACCOUNTS_DIR/$active" dest="$ACCOUNTS_DIR/$name"
+    {
+        for label in file-history tasks todos plans; do
+            for path in "$src/$label/$id" "$src/$label/$id"[-.]*; do
+                if [ -e "$path" ]; then printf '%s\n' "$label/${path##*/}"; fi
+            done
+        done
+        jq -Rr 'fromjson? | objects | .slug | strings | select(test("^[A-Za-z0-9-]+$"))' "$transcript" 2>/dev/null \
+            | sort -u | while IFS= read -r slug; do
+                for path in "$src/plans/$slug.md" "$src/plans/$slug-agent-"*.md; do
+                    if [ -e "$path" ]; then printf '%s\n' "plans/${path##*/}"; fi
+                done
+            done
+    } | while IFS= read -r path; do
+        handoff_move_extra "$src/$path" "$dest/$path" ||
+            echo "Warning: Could not hand off $src/$path; it stays with '$active'" >&2
+    done
+    return 0
+}
+
 # Move the preflighted sessions out of the outgoing stash into the target stash,
 # rewriting ownership metadata. Runs after stash_paths and before unstash_paths.
 handoff_apply() {
@@ -1333,6 +1374,7 @@ handoff_apply() {
                 return 1
             fi
         fi
+        handoff_move_extras "$active" "$name" "$id" "$dest_file"
         rmdir "$src/$slug" 2>/dev/null || :
     done
     rmdir "$src" 2>/dev/null || :

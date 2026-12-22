@@ -174,7 +174,8 @@ belongs to the outgoing account are rewritten to the target's account and
 organization IDs (including `credential_org` attachments and
 `preCompactOrganizations` compaction records, and `*.jsonl` files inside each
 session's sibling folder such as subagent transcripts), then moved out of the
-outgoing stash into the target stash so the target can resume them. Sessions
+outgoing stash into the target stash so the target can resume them. Each session's
+file history (used by rewind), tasks, todos and plans move with it. Sessions
 owned by an environment token, another account or with no owner record, and
 project `memory/` folders, stay with the outgoing account. The switch refuses,
 changing nothing, when the outgoing login or the target profile has no saved

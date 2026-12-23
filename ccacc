@@ -543,7 +543,7 @@ launch_mode_command() {
 # host settings, account name or alias. stdout contains only the validated zone.
 choose_timezone() {
     local name="$1" optional="${2:-}" choice zone index custom
-    local zones=(UTC Asia/Tokyo Asia/Jakarta Australia/Sydney Europe/London America/New_York America/Los_Angeles)
+    local zones=(UTC Asia/Tokyo Asia/Jakarta Australia/Sydney Asia/Singapore America/New_York America/Los_Angeles)
     if [ "$optional" = optional ]; then
         printf "Timezone setup for '%s' (optional; blank/EOF = default, TZ unset):\n" "$name" >&2
     else

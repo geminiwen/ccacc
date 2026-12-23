@@ -106,7 +106,7 @@ its saved identity, backup, timezone, policy choices and stored stash.
 ## Timezones and launches
 
 After the backup step, `new` offers UTC, Asia/Tokyo, Asia/Jakarta, Australia/Sydney,
-Europe/London, America/New_York, America/Los_Angeles, or a custom IANA timezone. Blank or EOF means default: `TZ` is genuinely unset in the Claude
+Asia/Singapore, America/New_York, America/Los_Angeles, or a custom IANA timezone. Blank or EOF means default: `TZ` is genuinely unset in the Claude
 child process. `q` cancels; invalid input fails before process shutdown or account
 changes. The command accepts no arguments and never infers a zone from aliases,
 account names, host settings or the calling shell's `TZ`.

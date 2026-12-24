@@ -20,7 +20,7 @@ SOURCE = CCACC.read_text().rsplit('main "$@"', 1)[0]
 LATEST_URL = "https://api.github.com/repos/geminiwen/ccacc/releases/latest"
 LATEST_PAGE = "https://github.com/geminiwen/ccacc/releases/latest"
 INSTALLER_URL = "https://raw.githubusercontent.com/geminiwen/ccacc/main/install.sh"
-HINT = "ccacc 1.8.0 is available (you have 1.3.9); run 'ccacc update'\n"
+HINT = "ccacc 1.8.0 is available (you have 1.3.10); run 'ccacc update'\n"
 
 # Any other URL fails, so a fixture can never reach a real host.
 CURL = r'''#!/bin/bash
@@ -232,12 +232,12 @@ class UpdateTests(unittest.TestCase):
         self.wait_for_cache("1.8.0")
 
     def test_refresh_skipped_when_cache_is_fresh(self):
-        self.write_cache("1.3.9", age=23 * 3600)
+        self.write_cache("1.3.10", age=23 * 3600)
         result = self.run_ccacc("current")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assert_no_refresh()
-        self.assertEqual(self.read_cache()["latest"], "1.3.9")
+        self.assertEqual(self.read_cache()["latest"], "1.3.10")
 
     def test_stale_or_future_cache_is_refreshed_and_hint_uses_cached_value(self):
         for age in (25 * 3600, -3 * 86400):
@@ -322,7 +322,7 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual((result.stdout, result.stderr), ("status 7\n", ""))
 
     def test_use_starts_the_refresh_before_the_command(self):
-        self.write_cache("1.3.9", age=2 * 86400)
+        self.write_cache("1.3.10", age=2 * 86400)
         result = self.bash('use_command() { return 1; }\nmain use')
         self.assertEqual((result.returncode, result.stderr), (1, ""))
         self.wait_for_cache("1.8.0")
@@ -340,7 +340,7 @@ class UpdateTests(unittest.TestCase):
         # A source override in the environment would install something else.
         self.assertEqual(self.installer_env.read_text(), "unset\nunset\n")
         self.assertEqual(self.urls(), [LATEST_URL, INSTALLER_URL])
-        self.assertIn("Updating ccacc 1.3.9 to 1.8.0 in " + str(self.install_dir), result.stdout)
+        self.assertIn("Updating ccacc 1.3.10 to 1.8.0 in " + str(self.install_dir), result.stdout)
         self.assertIn("fake installer ran", result.stdout)
         self.assertEqual(self.read_cache()["latest"], "1.8.0")
         self.assertEqual(list(self.fixture.glob("ccacc-update.*")), [])
@@ -351,7 +351,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.installer_args(), ["--prefix", str(self.install_dir)])
 
     def test_update_refuses_same_or_older_version_without_force(self):
-        for tag, message in (("v1.3.9", "already the latest release"), ("v1.0.0", "newer than the latest release")):
+        for tag, message in (("v1.3.10", "already the latest release"), ("v1.0.0", "newer than the latest release")):
             with self.subTest(tag=tag):
                 self.calls.unlink(missing_ok=True)
                 self.env["RELEASE_RESPONSE"] = json.dumps({"tag_name": tag})
@@ -363,7 +363,7 @@ class UpdateTests(unittest.TestCase):
                 self.assertFalse(self.installer_log.exists())
 
     def test_update_force_reinstalls_same_version(self):
-        self.env["RELEASE_RESPONSE"] = json.dumps({"tag_name": "v1.3.9"})
+        self.env["RELEASE_RESPONSE"] = json.dumps({"tag_name": "v1.3.10"})
         result = self.run_ccacc("update", "--force")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installer_args(), ["--prefix", str(self.install_dir)])
@@ -396,7 +396,7 @@ class UpdateTests(unittest.TestCase):
                 self.env.update(overrides)
                 result = self.run_ccacc("update")
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
-                self.assertIn("Updating ccacc 1.3.9 to 1.8.0", result.stdout)
+                self.assertIn("Updating ccacc 1.3.10 to 1.8.0", result.stdout)
                 self.assertEqual(self.urls(), [LATEST_URL, LATEST_PAGE, INSTALLER_URL])
                 self.assertEqual(self.installer_args(), ["--prefix", str(self.install_dir)])
 
@@ -443,7 +443,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_help_lists_update(self):
         self.assertIn("update", self.run_ccacc("help").stdout)
-        self.assertEqual(self.run_ccacc("-v").stdout, "ccacc v1.3.9\n")
+        self.assertEqual(self.run_ccacc("-v").stdout, "ccacc v1.3.10\n")
 
 
 if __name__ == "__main__":

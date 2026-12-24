@@ -265,7 +265,7 @@ find_surge() { return 1; }
         self.assertFalse(self.launches.exists())
 
     def test_zsh_rejects_changed_managed_source_before_evaluating_it(self):
-        for version in (2, 3):
+        for version in (2, 4):
             with self.subTest(version=version):
                 self.reset_fixture()
                 if version == 2:
@@ -544,11 +544,17 @@ find_surge() { return 1; }
 
     def legacy_install(self, version, shell, missing=False):
         definition = "OUTER=old _op_agent env INNER=old claude --dangerously-skip-permissions --model old"
-        self.startup(shell, definition, zdotdir=shell == "zsh")
+        startup, rcs = self.startup(shell, definition, zdotdir=shell == "zsh")
+        zshenv = self.home / ".zshenv"
+        own = zshenv.read_bytes() if shell == "zsh" else None
         self.cli("configure-shell")
+        if shell == "zsh":
+            # These versions managed .zshrc and .zlogin only.
+            zshenv.write_bytes(own)
+            (startup / ".zshenv").unlink()
         private = self.home / ".ccacc-shell"
         record = json.loads((private / "managed.json").read_text())
-        record.update(version=version, originalMissing=missing)
+        record.update(version=version, originalMissing=missing, startupFiles=[str(rc) for rc in rcs])
         if version == 1:
             record = {"version": 1, "originalMissing": missing}
         (private / "managed.json").write_text(json.dumps(record) + "\n")
@@ -599,7 +605,7 @@ find_surge() { return 1; }
                         self.env["FIXTURE_CORE"] = str(self.core)
                         self.cli("configure-shell")
                         self.harness("require_shell_hook")
-                        self.assertEqual(json.loads((private / "managed.json").read_text())["version"], 3)
+                        self.assertEqual(json.loads((private / "managed.json").read_text())["version"], 4)
                         self.assertNotIn("_op_agent", (private / "hook.sh").read_text())
                         self.assertEqual(backups, {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_mode)
                                                    for p in backups})
@@ -607,22 +613,57 @@ find_surge() { return 1; }
                         self.assertEqual(self.records(self.launches)[0]["args"], ["/login"])
                         self.assertFalse(self.wrappers.exists())
 
-    def test_previous_owned_v3_hook_requires_explicit_safe_upgrade(self):
-        self.startup("zsh", zdotdir=True)
-        self.cli("configure-shell")
-        hook = self.home / ".ccacc-shell/hook.sh"
-        current = hook.read_bytes()
+    def v3_install(self, rcs, template="two_files"):
+        """Write the exact files a version 3 ccacc installed; return their old content."""
+        private = self.home / ".ccacc-shell"
+        private.mkdir(mode=0o700)
         quote = lambda value: "'" + str(value).replace("'", "'\\''") + "'"
-        previous = (ROOT / "tests/fixtures/ccacc_hook_v3_launch_prompt.sh.in").read_text()
-        previous = previous.replace("@SCRIPT@", quote(self.core)).replace("@DIRECTORY@", quote(self.core.parent))
-        hook.write_text(previous)
+        hook = (ROOT / f"tests/fixtures/ccacc_hook_v3_{template}.sh.in").read_text()
+        hook = hook.replace("@SCRIPT@", quote(self.core)).replace("@DIRECTORY@", quote(self.core.parent))
+        (private / "hook.sh").write_text(hook)
+        (private / "managed.json").write_text(json.dumps({
+            "version": 3, "script": str(self.core), "shell": Path(self.env["SHELL"]).name,
+            "startupFiles": [str(rc) for rc in rcs]}, separators=(",", ":")) + "\n")
+        original = {rc: rc.read_bytes() for rc in rcs}
+        for rc in rcs:
+            with rc.open("a") as stream:
+                stream.write("\n# >>> ccacc shell hook >>>\n. " + quote(private / "hook.sh")
+                             + "\n# <<< ccacc shell hook <<<\n")
+        return original
+
+    def test_v3_installs_require_explicit_safe_upgrade(self):
+        for template in ("launch_prompt", "two_files"):
+            for shell in ("bash", "zsh"):
+                with self.subTest(template=template, shell=shell):
+                    self.reset_fixture()
+                    _, rcs = self.startup(shell, zdotdir=shell == "zsh")
+                    original = self.v3_install(rcs, template)
+                    installed = {rc: rc.read_bytes() for rc in rcs}
+                    zshenv = self.home / ".zshenv"
+                    own = zshenv.read_bytes() if shell == "zsh" else None
+                    before = self.home_snapshot()
+                    result = self.harness("require_shell_hook", success=False)
+                    self.assertIn("reinstall with", result.stderr)
+                    self.assertEqual(self.home_snapshot(), before)
+                    self.cli("configure-shell")
+                    self.harness("require_shell_hook")
+                    for rc in rcs:
+                        self.assertEqual(rc.read_bytes(), installed[rc])
+                        self.assertTrue(rc.read_bytes().startswith(original[rc]))
+                    if shell == "zsh":
+                        self.assertTrue(zshenv.read_bytes().startswith(own + b"\n# >>> ccacc"))
+                    else:
+                        self.assertFalse(zshenv.exists())
+                    self.assertFalse(self.launches.exists())
+
+    def test_modified_v3_hook_is_refused(self):
+        _, rcs = self.startup("zsh", zdotdir=True)
+        self.v3_install(rcs)
+        with (self.home / ".ccacc-shell/hook.sh").open("a") as stream:
+            stream.write("# changed\n")
         before = self.home_snapshot()
-        self.harness("require_shell_hook", success=False)
+        self.assertIn("inspect and move aside", self.cli("configure-shell", success=False).stderr)
         self.assertEqual(self.home_snapshot(), before)
-        self.cli("configure-shell")
-        self.assertEqual(hook.read_bytes(), current)
-        self.assertFalse(self.launches.exists())
-        self.harness("require_shell_hook")
 
     def test_corrupt_legacy_code_is_refused_before_startup_or_writes(self):
         for version in (1, 2):

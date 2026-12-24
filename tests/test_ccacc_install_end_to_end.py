@@ -75,7 +75,7 @@ class InstallEndToEndTests(unittest.TestCase):
             for name in ("ccacc", "ccacc_shell.sh"):
                 self.assertEqual((prefix / name).read_bytes(), (ROOT / name).read_bytes())
             self.assertTrue(os.access(prefix / "ccacc", os.X_OK))
-            tracked = [home / ".zshrc", home / ".zlogin", home / ".ccacc-shell/hook.sh",
+            tracked = [home / ".zshrc", home / ".zlogin", home / ".zshenv", home / ".ccacc-shell/hook.sh",
                        home / ".ccacc-shell/managed.json"]
 
             def snapshot():
@@ -85,7 +85,7 @@ class InstallEndToEndTests(unittest.TestCase):
             before = snapshot()
             install()
             self.assertEqual(snapshot(), before)
-            for rc in tracked[:2]:
+            for rc in tracked[:3]:
                 self.assertEqual(rc.read_text().count("# >>> ccacc shell hook >>>"), 1)
             command = 'printf "SDK_COMMAND=%s\\n" "$(command -v ccacc)"\n'
             command += "eval " + shlex.quote('claude --probe "two words"')

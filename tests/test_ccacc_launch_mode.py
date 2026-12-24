@@ -34,7 +34,8 @@ class LaunchModeTests(unittest.TestCase):
         return json.loads(self.mode.read_text())
 
     def launch(self, args, shell="bash"):
-        flags = ["--noprofile", "--norc"] if shell == "bash" else ["-f"]
+        # Interactive zsh: scripts and zsh -c never get YOLO (test_ccacc_zshenv).
+        flags = ["--noprofile", "--norc"] if shell == "bash" else ["-f", "-i"]
         return self.fixture.run_process(["/bin/" + shell, *flags, "-c",
             '. "$HOME/.ccacc-shell/hook.sh"\nclaude ' + shlex.join(args)], stdin="payload\n")
 
@@ -267,7 +268,7 @@ main use tokyo --no-yolo
         self.fixture.executable("claude", '#!/bin/bash\nIFS= read -r input\n'
                                 'printf "%s\\n" "$input"\nprintf "[%s]\\n" "$@"\nexit 37\n')
         for shell in ("bash", "zsh"):
-            flags = ["--noprofile", "--norc"] if shell == "bash" else ["-f"]
+            flags = ["--noprofile", "--norc"] if shell == "bash" else ["-f", "-i"]
             result = self.fixture.run_process(["/bin/" + shell, *flags, "-c",
                 '. "$HOME/.ccacc-shell/hook.sh"; claude -p "two words" ""'],
                 success=False, stdin="payload survives\n")

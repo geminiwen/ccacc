@@ -30,6 +30,13 @@ printed hook path once to activate it in the current shell, or open a new
 interactive terminal. The hook adds the installed directory to PATH. Keep both
 files together; moving them or changing shell startup files can require a reinstall.
 
+For zsh, the hook goes at the end of `.zshrc`, `.zlogin` and `.zshenv`. `.zshenv`
+covers zsh scripts and `zsh -c`, which read nothing else. It is managed in your home
+directory and, if you move `ZDOTDIR`, there too, because zsh reads one or the other
+depending on whether `ZDOTDIR` was already set. For Bash, it goes in `.bashrc` and
+your login file; Bash has no file like `.zshenv`, so Bash scripts and `bash -c` do
+not load the hook.
+
 To choose another absolute **bin directory**:
 
 ```bash
@@ -136,6 +143,8 @@ On every hooked `claude` launch, the hook reads the current zone and forces
 `BROWSER` stay unchanged. The hook calls the native `claude` executable on PATH,
 bypassing aliases/functions and copying no old wrappers or fixed flags. It
 forwards caller arguments and exit status, without prompting or reading stdin.
+In zsh scripts and `zsh -c` the hook sets only the zone and `BROWSER`: it never
+turns YOLO on and leaves PATH alone.
 
 Only `use` requires a verified installed hook, including when choosing the active
 profile. Save/new do not install, repair or require it, but still require the
@@ -201,6 +210,8 @@ Ctrl-C cancels before account changes. Noninteractive use defaults to normal
 permissions. The old `--yes` option has been removed and is rejected as an unknown
 option. YOLO adds `--dangerously-skip-permissions` to hooked Claude
 launches while that profile is active; caller-supplied flags are still forwarded.
+Zsh scripts and `zsh -c` always keep normal permissions; login or interactive shells
+(including `zsh -lc`) use YOLO.
 The choice belongs to the current selection, not the profile backup. Successful
 save/new clear it; until the next `use`, hooked launches (including the unnamed
 session after `new`) follow `alwaysYOLO`, and use normal permissions without it.

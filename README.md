@@ -78,7 +78,7 @@ lookup and the line.
 
 ```bash
 ccacc save personal --timezone Asia/Tokyo    # Save the current login and name it
-ccacc new                                   # Back up/confirm, choose optional TZ, log out
+ccacc new                                   # Back up/confirm, choose optional TZ and Surge policies, log out
 claude /login                               # Login in the unnamed session
 ccacc save work                              # Choose work's saved timezone independently
 ccacc use personal                          # Auto-back up outgoing account, choose YOLO, switch
@@ -509,9 +509,12 @@ about. Shared device keys, shared MCP configuration, unrelated settings, local s
 installed plugins, knowledge, shell hooks and Claude Desktop data remain in place.
 Meaningful project MCP definitions/selections survive `new`, including explicit
 `false`. Suffixed Keychain items, other Claude config directories and Cowork device
-keys are outside the account backup. New keeps the current Surge route; when
-Surge is available, save can record policies and use applies saved choices
-(also when the account is already active, undoing manual changes in Surge).
+keys are outside the account backup. When Surge is running, `new` asks after the
+timezone which policies the unnamed session should use and switches to them once
+cleanup has succeeded; Enter keeps the current Surge route. These picks are not
+saved, so `save` asks separately: it can record policies for the account, and
+`use` applies saved choices (also when the account is already active, undoing
+manual changes in Surge).
 `ccacc surge <name>` re-picks an account's policies, with its saved choices
 pre-selected, and applies them at once when that account is active. Picking needs
 Surge running; `ccacc help` lists the command whenever Surge is installed.

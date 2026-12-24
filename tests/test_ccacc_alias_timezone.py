@@ -87,6 +87,7 @@ read_credentials() { printf '{}'; }
 save_account() { printf '{"userID":"fixture-id"}' > "$ACCOUNTS_DIR/$1.json"; }
 setup_surge() { :; }
 apply_surge() { :; }
+find_surge() { return 1; }
 kill() { printf 'kill\\n' >> "$FORBIDDEN"; return 98; }
 '''
         result = subprocess.run(["/bin/bash", "-c", SOURCE + mocks + body], env=self.env,

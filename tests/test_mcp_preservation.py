@@ -51,6 +51,8 @@ confirm_close_claude() { :; }
 note_device_keys() { :; }
 setup_surge() { :; }
 apply_surge() { :; }
+# new looks for Surge itself; fixtures have none unless a test adds it.
+find_surge() { return 1; }
 '''
 
 

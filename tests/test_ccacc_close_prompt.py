@@ -125,8 +125,8 @@ class ClosePromptTests(unittest.TestCase):
         (self.home / ".claude.json").write_text("{}")
         (self.home / "running").touch()
         before = {p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
-        status, output = self.run_pty("read_credentials() { printf '{}'; }\nmain new", b"n\n",
-                                      replies=[(b"Choose timezone", b"\n")])
+        status, output = self.run_pty("read_credentials() { printf '{}'; }\nfind_surge() { return 1; }\nmain new",
+                                      b"n\n", replies=[(b"Choose timezone", b"\n")])
         self.assertEqual(status, 1, output)
         self.assertIn("Close it now? (y/N)", output)
         self.assertIn("Cancelled; Claude Code left running", output)

@@ -137,6 +137,8 @@ reset_account_state() { :; }
 replace_credentials() { printf 'credentials\n' >> "$HOME/operations"; }
 setup_surge() { :; }
 apply_surge() { :; }
+# new looks for Surge itself; fixtures have none unless a test adds it.
+find_surge() { return 1; }
 '''
         return self.run_process(["/bin/bash", "-c", mocks + "\n" + body], success=success, stdin=stdin)
 

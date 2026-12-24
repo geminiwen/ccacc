@@ -1487,31 +1487,22 @@ surge_groups() {
         '.map as $map | reduce $select[] as $g ({}; if $map[$g] then . + {($g): ($map[$g] | map(.name))} else . end)'
 }
 
-# Function to choose the Surge policies an account uses and save them as <name>.surge.
-# Quiet when Surge isn't installed
-setup_surge() {
-    local name="$1"
-    local groups current group policy answer index pick
-    local picks="{}"
+# Function to show the group/policy menu for <label>. Reads $groups and updates $picks
+# ({group: policy}), both locals of the caller: the menu itself goes to stdout
+pick_surge() {
+    local label="$1" enter_hint="$2"
+    local current group policy answer index pick
     local names=()
 
-    find_surge || return 0
-    if ! groups=$(surge_groups) || [ "$groups" = "{}" ]; then
-        echo -e "${YELLOW}Note: Surge is not running, skipped its setup; run '$SCRIPT_NAME surge ${name}' later${NC}"
-        return 0
-    fi
     current=$("$SURGE_CLI" --raw environment 2>/dev/null | jq -c '.environment.ProxyGroupSelection // {}') || current="{}"
-    if [ -f "$ACCOUNTS_DIR/${name}.surge" ]; then
-        picks=$(jq -ce 'select(type == "object")' "$ACCOUNTS_DIR/${name}.surge" 2>/dev/null) || picks="{}"
-    fi
 
-    echo -e "${BLUE}Surge setup for '${name}'${NC} (select groups, current policy in brackets):"
+    echo -e "${BLUE}Surge setup for '${label}'${NC} (select groups, current policy in brackets):"
     while IFS= read -r group; do
         names+=("$group")
         echo "  ${#names[@]}) ${group} [$(printf '%s' "$current" | jq -r --arg g "$group" '.[$g] // "-"')]"
     done < <(printf '%s' "$groups" | jq -r 'keys_unsorted[]')
 
-    read -r -p "Groups to set for '${name}' (numbers separated by spaces, Enter to skip): " answer
+    read -r -p "Groups to set for '${label}' (numbers separated by spaces, ${enter_hint}): " answer
     for index in $answer; do
         if ! [[ "$index" =~ ^[0-9]+$ ]] || [ "$index" -lt 1 ] || [ "$index" -gt ${#names[@]} ]; then
             echo -e "${YELLOW}Skipped '${index}': not a group number${NC}"
@@ -1532,6 +1523,24 @@ setup_surge() {
             echo -e "${YELLOW}Skipped ${group}${NC}"
         fi
     done
+}
+
+# Function to choose the Surge policies an account uses and save them as <name>.surge.
+# Quiet when Surge isn't installed
+setup_surge() {
+    local name="$1"
+    local groups picks="{}"
+
+    find_surge || return 0
+    if ! groups=$(surge_groups) || [ "$groups" = "{}" ]; then
+        echo -e "${YELLOW}Note: Surge is not running, skipped its setup; run '$SCRIPT_NAME surge ${name}' later${NC}"
+        return 0
+    fi
+    if [ -f "$ACCOUNTS_DIR/${name}.surge" ]; then
+        picks=$(jq -ce 'select(type == "object")' "$ACCOUNTS_DIR/${name}.surge" 2>/dev/null) || picks="{}"
+    fi
+
+    pick_surge "$name" "Enter to skip"
 
     if [ "$picks" != "{}" ]; then
         if ! printf '%s\n' "$picks" > "$ACCOUNTS_DIR/${name}.surge"; then
@@ -1542,19 +1551,16 @@ setup_surge() {
     fi
 }
 
-# Function to switch Surge to an account's saved policies; quiet when Surge isn't installed
-apply_surge() {
-    local name="$1"
-    local surge_file="$ACCOUNTS_DIR/${name}.surge"
-    local groups valid entry
+# Function to switch Surge to <picks> ({group: policy}), chosen for <label>. Needs find_surge.
+# Fails, after a warning, unless every pick was switched
+switch_surge() {
+    local label="$1" picks="$2"
+    local groups valid entry skipped=''
     local args=()
 
-    if [ ! -f "$surge_file" ] || ! find_surge; then
-        return 0
-    fi
     if ! groups=$(surge_groups); then
-        echo -e "${YELLOW}Warning: Surge is not running, Surge policies of '${name}' not applied${NC}"
-        return 0
+        echo -e "${YELLOW}Warning: Surge is not running, Surge policies of '${label}' not applied${NC}"
+        return 1
     fi
 
     # Surge only accepts a policy that is a member of the group
@@ -1562,13 +1568,14 @@ apply_surge() {
         if [ "$valid" = "true" ]; then
             args+=("ProxyGroupSelection.${entry}")
         else
+            skipped=yes
             echo -e "${YELLOW}Warning: Surge group '${entry%%=*}' has no policy '${entry#*=}', skipped${NC}"
         fi
-    done < <(jq -r --argjson groups "$groups" \
-        'to_entries[] | .key as $g | .value as $p | "\(($groups[$g] // []) | any(. == $p))\t\($g)=\($p)"' "$surge_file")
+    done < <(printf '%s' "$picks" | jq -r --argjson groups "$groups" \
+        'to_entries[] | .key as $g | .value as $p | "\(($groups[$g] // []) | any(. == $p))\t\($g)=\($p)"')
 
     if [ ${#args[@]} -eq 0 ]; then
-        return 0
+        return 1
     fi
 
     if "$SURGE_CLI" --raw set "${args[@]}" 2>/dev/null | jq -e '.result == "success"' > /dev/null 2>&1; then
@@ -1576,7 +1583,21 @@ apply_surge() {
         ok "Surge: ${switched%, }"
     else
         echo -e "${YELLOW}Warning: surge-cli set failed, Surge policies not switched${NC}"
+        return 1
     fi
+    [ -z "$skipped" ]
+}
+
+# Function to switch Surge to an account's saved policies; quiet when Surge isn't installed.
+# A Surge problem is only a warning
+apply_surge() {
+    local name="$1"
+    local surge_file="$ACCOUNTS_DIR/${name}.surge"
+
+    if [ ! -f "$surge_file" ] || ! find_surge; then
+        return 0
+    fi
+    switch_surge "$name" "$(cat "$surge_file")" || return 0
 }
 
 # Retained profile transactions are unresolved recovery, never ordinary backups.
@@ -3363,7 +3384,7 @@ discard_logged_out_session() {
 # first; a logout with no active profile is cleaned directly; anything else
 # needs confirmation.
 new_command() {
-    local active confirmation credentials selected_zone plan save_name=''
+    local active confirmation credentials selected_zone plan save_name='' groups picks="{}"
     local optional_credentials='' optional_existed='' credentials_attempted='' config_attempted='' metadata_attempted=''
     local -a cleanup_paths staged_locations
     load_shell_companion || return 1
@@ -3389,12 +3410,22 @@ new_command() {
             case "$confirmation" in y|Y|yes) ;; *) echo "Cleanup cancelled; run '$SCRIPT_NAME save <name>' first." >&2; return 1 ;; esac ;;
     esac
     selected_zone=$(choose_timezone 'unnamed session' optional) || return 1
+    # Only ask here; Surge is switched after cleanup, once the old account's Claude is stopped.
+    if find_surge; then
+        if groups=$(surge_groups) && [ "$groups" != "{}" ]; then
+            pick_surge 'unnamed session' 'Enter to keep the current route' || return 1
+        else
+            echo -e "${YELLOW}Note: Surge is not running, skipped its setup${NC}"
+        fi
+    fi
     check_skill_sync_settings && cleanup_session_preflight || return 1
     cleanup_session_commit new || return 1
     # Failed cleanup must leave even a missing settings file untouched.
     skill_sync_settings apply || return 1
     ok "Cleaned current account; started an unnamed, logged-out Claude session"
-    if find_surge; then
+    if [ "$picks" != "{}" ] && switch_surge 'unnamed session' "$picks"; then
+        :
+    elif find_surge; then
         echo -e "${YELLOW}Note: switch Surge to the right profile for the new account before logging in${NC}"
     fi
     echo "Run 'claude /login', then '$SCRIPT_NAME save <name>' to name and save it."

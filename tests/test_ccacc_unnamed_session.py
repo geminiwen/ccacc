@@ -63,8 +63,15 @@ confirm_close_claude() { :; }
 note_device_keys() { :; }
 setup_surge() { printf 'setup-surge\n' >> "$SESSION_OPERATIONS"; }
 apply_surge() { printf 'apply-surge\n' >> "$SESSION_OPERATIONS"; }
+# new looks for Surge itself; fixtures have none unless a test adds it.
+find_surge() { return 1; }
 new_identity() { printf '{"userID":"new-fixture-id","anonymousId":"new-anonymous","machineID":"new-machine"}'; }
 '''
+        if getattr(self, "real_surge", False):  # other test classes borrow this method
+            # ccacc's own Surge code against the fake surge-cli, never the installed app.
+            mocks = "\n".join(line for line in mocks.splitlines()
+                              if not line.startswith(("setup_surge()", "apply_surge()", "find_surge()")))
+            mocks += '\nSURGE_APP="$HOME/NoSurge.app"\n'
         if process_mocks:
             mocks += "\ncleanup_stop_processes() { stop_claude; }\ncleanup_runtime_is_safe() { :; }\n"
         return mocks
@@ -1938,6 +1945,161 @@ cleanup_stop_processes
         self.assertEqual(self.fixture.cli("timezone").stdout, "UTC\n")
         (self.accounts / ".timezones/intended").unlink()
         self.assertEqual(self.fixture.cli("timezone", success=False).stdout, "")
+
+    def fake_surge(self, groups=None):
+        """A running Surge with two select groups; set logs what the session looks like then."""
+        self.real_surge = True
+        # Never reach a surge-cli installed on this machine.
+        self.fixture.env["PATH"] = str(self.fixture.bin) + ":/usr/bin:/bin"
+        self.surge_groups = self.fixture.fixture / "surge-groups.json"
+        self.fixture.env["SURGE_GROUPS"] = str(self.surge_groups)
+        self.set_policies(groups or {"Claude": ["JP 1", "US1"], "Media": ["DIRECT", "SG1"]})
+        self.fixture.executable("surge-cli", r'''#!/bin/bash
+[ -f "$SURGE_GROUPS" ] || exit 1
+case "$*" in
+    "--raw dump policy-group-sub-policies") cat "$SURGE_GROUPS" ;;
+    "dump profile effective")
+        printf '[Proxy Group]\nClaude = select, JP 1, US1\nMedia = select, DIRECT, SG1\nAuto = url-test, JP 1\n' ;;
+    "--raw environment") printf '{"environment":{"ProxyGroupSelection":{"Claude":"US1"}}}\n' ;;
+    "--raw set "*)
+        shift 2
+        printf 'surge-set %s\n' "$*" >> "$SESSION_OPERATIONS"
+        if [ -e "$HOME/.claude/accounts/.active" ] || [ -e "$HOME/.claude/projects" ] \
+            || [ -e "$HOME/.claude/accounts/.cleanup-recovery" ]; then
+            printf 'surge-set-before-cleanup\n' >> "$SESSION_OPERATIONS"
+        fi
+        if [ -f "$HOME/surge-set-fails" ]; then printf '{"result":"error"}\n'; exit 1; fi
+        printf '{"result":"success"}\n' ;;
+    *) exit 97 ;;
+esac
+''')
+
+    def set_policies(self, groups):
+        self.surge_groups.write_text(json.dumps(
+            {"map": {group: [{"name": policy} for policy in policies] for group, policies in groups.items()}}))
+
+    def surge_sets(self):
+        return [line for line in self.operations() if line.startswith("surge-set")]
+
+    SWITCH_NOTE = "switch Surge to the right profile for the new account before logging in"
+
+    def test_new_applies_surge_picks_only_after_cleanup(self):
+        self.saved_active()
+        self.fake_surge()
+        saved = (self.accounts / "kept.surge").read_bytes()
+        result = self.run_body("main new", stdin="2\n1\n1\n")
+        self.assertIn("Surge setup for 'unnamed session'", result.stdout)
+        self.assertIn("1) Claude [US1]", result.stdout)
+        self.assertIn("2) Media [-]", result.stdout)
+        self.assertNotIn("Auto", result.stdout)
+        self.assertIn("Surge: Claude=JP 1\n", result.stdout)
+        self.assertLess(result.stdout.index("Cleaned current account"), result.stdout.index("Surge: Claude"))
+        self.assertNotIn(self.SWITCH_NOTE, result.stdout)
+        operations = self.operations()
+        self.assertEqual(self.surge_sets(), ["surge-set ProxyGroupSelection.Claude=JP 1"])
+        self.assertLess(operations.index("stop"), operations.index("write"))
+        self.assertEqual(operations[-1], "surge-set ProxyGroupSelection.Claude=JP 1")
+        # The picks are kept nowhere: no new .surge file, no extra session metadata.
+        self.assertEqual([p.name for p in self.accounts.glob("*.surge")], ["kept.surge"])
+        self.assertEqual((self.accounts / "kept.surge").read_bytes(), saved)
+        self.assertEqual(json.loads(self.selection.read_text()), {"version": 1, "timezone": "Asia/Tokyo"})
+
+    def test_new_switches_several_surge_groups_at_once(self):
+        self.fake_surge()
+        result = self.run_body("main new", stdin="\n1 2\n1\n2\n")
+        self.assertIn("Surge: Claude=JP 1, Media=SG1\n", result.stdout)
+        self.assertEqual(self.surge_sets(),
+                         ["surge-set ProxyGroupSelection.Claude=JP 1 ProxyGroupSelection.Media=SG1"])
+
+    def test_new_enter_eof_or_invalid_pick_keeps_surge_route(self):
+        self.fake_surge()
+        for answer in ("\n\n", "\n", "", "\n9\n", "\n1\n", "\n1\n7\n"):
+            with self.subTest(answer=answer):
+                result = self.run_body("main new", stdin=answer)
+                self.assertIn("Surge setup for 'unnamed session'", result.stdout)
+                self.assertIn("Cleaned current account", result.stdout)
+                self.assertIn(self.SWITCH_NOTE, result.stdout)
+                self.assertEqual(self.surge_sets(), [])
+
+    def test_new_cancelled_or_failed_cleanup_never_switches_surge(self):
+        self.saved_active()
+        self.fake_surge()
+        before = self.snapshot()
+        result = self.run_body("main new", success=False, stdin="q\n1\n1\n")
+        self.assertNotIn("Surge setup", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+        for failure in ("confirm_close_claude() { return 1; }",
+                        "cleanup_stop_processes() { return 1; }",
+                        "cleanup_runtime_is_safe() { return 1; }",
+                        "save_account() { return 1; }",
+                        "cleanup_stage_and_reset() { return 1; }"):
+            with self.subTest(failure=failure):
+                result = self.run_body(failure + "\nmain new", success=False, stdin="\n1\n1\n")
+                self.assertIn("    1) JP 1\n", result.stdout)
+                self.assertEqual(self.active.read_text(), "kept\n")
+                self.assertEqual(self.surge_sets(), [])
+        self.mismatch_active()
+        self.run_body("main new", success=False, stdin="n\n\n1\n1\n")
+        self.assertEqual(self.surge_sets(), [])
+
+    def test_new_surge_problem_at_switch_time_is_only_a_warning(self):
+        self.fake_surge()
+        stop = 'cleanup_stop_processes() { stop_claude; %s; }\nmain new'
+        # One of the two picked policies is gone after cleanup: the other is still switched.
+        changed = {"map": {"Claude": [{"name": "US1"}], "Media": [{"name": "SG1"}]}}
+        result = self.run_body(stop % ("printf '%s' " + shlex.quote(json.dumps(changed)) + ' > "$SURGE_GROUPS"'),
+                               stdin="\n1 2\n1\n2\n")
+        self.assertIn("Warning: Surge group 'Claude' has no policy 'JP 1', skipped", result.stdout)
+        self.assertIn("Surge: Media=SG1\n", result.stdout)
+        self.assertIn(self.SWITCH_NOTE, result.stdout)
+        self.assertEqual(self.surge_sets(), ["surge-set ProxyGroupSelection.Media=SG1"])
+        # The only picked policy is gone: set is not called at all.
+        self.ops.unlink()
+        self.set_policies({"Claude": ["JP 1", "US1"]})
+        changed["map"].pop("Media")
+        result = self.run_body(stop % ("printf '%s' " + shlex.quote(json.dumps(changed)) + ' > "$SURGE_GROUPS"'),
+                               stdin="\n1\n1\n")
+        self.assertIn("has no policy 'JP 1', skipped", result.stdout)
+        self.assertIn(self.SWITCH_NOTE, result.stdout)
+        self.assertEqual(self.surge_sets(), [])
+        # Surge quit meanwhile.
+        self.set_policies({"Claude": ["JP 1", "US1"]})
+        result = self.run_body(stop % 'rm -f "$SURGE_GROUPS"', stdin="\n1\n1\n")
+        self.assertIn("Warning: Surge is not running, Surge policies of 'unnamed session' not applied", result.stdout)
+        self.assertIn(self.SWITCH_NOTE, result.stdout)
+        # surge-cli refuses the switch.
+        self.set_policies({"Claude": ["JP 1", "US1"]})
+        (self.home / "surge-set-fails").touch()
+        result = self.run_body("main new", stdin="\n1\n1\n")
+        self.assertIn("Cleaned current account", result.stdout)
+        self.assertIn("Warning: surge-cli set failed", result.stdout)
+        self.assertIn(self.SWITCH_NOTE, result.stdout)
+        self.assertNotIn("Surge: ", result.stdout)
+        self.assertEqual(self.surge_sets(), ["surge-set ProxyGroupSelection.Claude=JP 1"])
+
+    def test_new_without_surge_says_nothing_and_not_running_says_so(self):
+        self.fake_surge()
+        self.surge_groups.unlink()
+        result = self.run_body("main new", stdin="\n1\n1\n")
+        self.assertIn("Note: Surge is not running, skipped its setup\n", result.stdout.replace("\033[0m", ""))
+        self.assertNotIn("Surge setup for", result.stdout)
+        self.assertIn(self.SWITCH_NOTE, result.stdout)
+        (self.fixture.bin / "surge-cli").unlink()
+        result = self.run_body("main new", stdin="\n1\n1\n")
+        self.assertIn("Cleaned current account", result.stdout)
+        self.assertNotIn("Surge", result.stdout + result.stderr)
+        self.assertEqual(self.surge_sets(), [])
+
+    def test_save_after_new_still_asks_for_its_own_surge_policies(self):
+        self.fake_surge()
+        self.run_body("main new", stdin="\n1\n1\n")
+        self.assertEqual(self.surge_sets(), ["surge-set ProxyGroupSelection.Claude=JP 1"])
+        self.login()
+        result = self.run_body("main save first --timezone UTC", stdin="1\n2\n")
+        self.assertIn("Surge setup for 'first'", result.stdout)
+        self.assertIn("Saved Surge policies for first", result.stdout)
+        self.assertIn("Surge: Claude=US1\n", result.stdout)
+        self.assertEqual(json.loads((self.accounts / "first.surge").read_text()), {"Claude": "US1"})
 
 
 if __name__ == "__main__":

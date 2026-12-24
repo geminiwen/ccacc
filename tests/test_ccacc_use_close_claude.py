@@ -78,7 +78,7 @@ printf '%s\n' "$remaining"
         settings.parent.mkdir(exist_ok=True)
         settings.write_text('{"alwaysYOLO": true}')
         result = self.run_body("main use --close-claude tokyo")
-        self.assertIn("YOLO enabled by alwaysYOLO", result.stderr)
+        self.assertIn("YOLO on (--no-yolo to turn off)", result.stderr)
         self.assertIs(self.launch_yolo(), True)
         self.run_body("main use sydney --no-yolo --close-claude")
         self.assertIs(self.launch_yolo(), False)

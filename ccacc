@@ -2815,7 +2815,7 @@ use_command() (
     if [ -z "$mode_option" ] && [ "$always_yolo" = true ]; then
         # An explicit opt-in: applies to terminal and noninteractive use alike.
         mode=true
-        echo "YOLO enabled by alwaysYOLO in $SETTINGS_FILE (use --no-yolo to override)" >&2
+        echo "YOLO on (--no-yolo to turn off)" >&2
     elif [ -z "$mode_option" ] && [ -z "$close_claude" ] && [ -t 0 ] && [ -t 2 ]; then
         printf 'YOLO? (y/N) ' >&2
         if read_tty_answer; then

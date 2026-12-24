@@ -444,7 +444,7 @@ main use tokyo --no-yolo
         status, stderr, _ = self.run_pty(["tokyo"])
         self.assertEqual(status, 0, stderr)
         self.assertNotIn("YOLO?", stderr)
-        self.assertIn("YOLO enabled by alwaysYOLO in " + str(self.home / ".ccacc/settings.json"), stderr)
+        self.assertIn("YOLO on (--no-yolo to turn off)", stderr)
         self.assert_switched()
         self.assertIs(self.launch_yolo(), True)
         self.run_body("main use sydney --no-yolo")

@@ -348,7 +348,8 @@ fails with an error and leaves the account unchanged. Other commands ignore
 
 `save`, `new` and `use` read the live login's weekly limit reset time once, first
 thing (for `use`, the outgoing account's), from the same endpoint Claude Code's
-`/usage` reads, and record it as `~/.claude/accounts/<name>.weekly`. `list`, the
+`/usage` reads, and record it as `~/.claude/accounts/<name>.weekly`. `use` looks
+it up in the background while you choose. `list`, the
 `use` picker and `current` then show how long until the next reset, rolled
 forward a week at a time and rounded down (`4d 7h`, `7h`, `35m`), without going
 online again; `current` adds the time itself in this computer's timezone. A profile with no

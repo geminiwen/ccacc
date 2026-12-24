@@ -18,33 +18,51 @@ ROOT = Path(__file__).resolve().parents[1]
 CCACC = ROOT / "ccacc"
 SOURCE = CCACC.read_text().rsplit('main "$@"', 1)[0]
 LATEST_URL = "https://api.github.com/repos/geminiwen/ccacc/releases/latest"
+LATEST_PAGE = "https://github.com/geminiwen/ccacc/releases/latest"
 INSTALLER_URL = "https://raw.githubusercontent.com/geminiwen/ccacc/main/install.sh"
 HINT = "ccacc 1.8.0 is available (you have 1.3.8); run 'ccacc update'\n"
 
 # Any other URL fails, so a fixture can never reach a real host.
 CURL = r'''#!/bin/bash
 printf '%s\0' "$@" >> "$CALLS"
-output= url=
+output= url= format= location=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --output) output=$2; shift 2 ;;
         --proto|--proto-redir) [ "$2" = '=https' ] || exit 87; shift 2 ;;
+        --write-out) format=${2//'\n'/$'\n'}; shift 2 ;;
+        --location) location=yes; shift ;;
         -H|--connect-timeout|--max-time) shift 2 ;;
         https://*) url=$1; shift ;;
         *) shift ;;
     esac
 done
 [ -z "${CURL_SLEEP:-}" ] || sleep "$CURL_SLEEP"
+# $1 HTTP status, $2 redirect target; %{...} fields as curl --write-out prints them.
+write_out() {
+    format=${format//'%{http_code}'/$1}
+    printf '%s' "${format//'%{redirect_url}'/${2:-}}"
+}
 case "$url" in
     https://api.github.com/repos/geminiwen/ccacc/releases/latest)
-        [ "${RELEASE_FAIL:-}" != yes ] || exit 22
+        [ "$location" = yes ] || exit 86
+        [ "${API_STATUS:-200}" != 000 ] || { write_out 000; exit 7; }
+        [ "${API_STATUS:-200}" = 200 ] || { write_out "$API_STATUS"; exit 22; }
         body=$RELEASE_RESPONSE ;;
+    https://github.com/geminiwen/ccacc/releases/latest)
+        # Following the redirect would lose the answer.
+        [ "$location" = no ] && [ "$output" = /dev/null ] || exit 85
+        [ "${PAGE_STATUS:-302}" != 000 ] || { write_out 000; exit 7; }
+        [ "${PAGE_STATUS:-302}" = 302 ] || { write_out "$PAGE_STATUS"; exit 22; }
+        write_out 302 "$PAGE_REDIRECT"
+        exit 0 ;;
     https://raw.githubusercontent.com/geminiwen/ccacc/main/install.sh)
         [ "${INSTALLER_FAIL:-}" != yes ] || exit 22
         body=$(cat "$FAKE_INSTALLER") ;;
     *) exit 89 ;;
 esac
 if [ -n "$output" ]; then printf '%s\n' "$body" > "$output"; else printf '%s\n' "$body"; fi
+write_out 200
 '''
 INSTALLER = r'''#!/bin/bash
 printf '%s\0' "$@" > "$INSTALLER_LOG"
@@ -82,10 +100,12 @@ class UpdateTests(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.home), TZ="UTC", TMPDIR=str(self.fixture),
                         PATH=str(self.bin) + ":" + os.environ["PATH"], CALLS=str(self.calls),
                         RELEASE_RESPONSE=json.dumps({"tag_name": "v1.8.0"}),
+                        # No Release unless a test sets one, so only the API can answer.
+                        PAGE_REDIRECT="https://github.com/geminiwen/ccacc/releases",
                         FAKE_INSTALLER=str(self.installer), INSTALLER_LOG=str(self.installer_log),
                         INSTALLER_ENV=str(self.installer_env))
         for name in ("CCACC_NO_UPDATE_CHECK", "CCACC_INSTALL_REF", "CCACC_INSTALL_REPO", "CLAUDE_CONFIG_DIR",
-                     "RELEASE_FAIL", "INSTALLER_FAIL", "INSTALLER_EXIT", "CURL_SLEEP", "BASH_ENV"):
+                     "API_STATUS", "PAGE_STATUS", "INSTALLER_FAIL", "INSTALLER_EXIT", "CURL_SLEEP", "BASH_ENV"):
             self.env.pop(name, None)
 
     # Helpers
@@ -234,7 +254,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_network_failure_is_silent_and_retried_only_after_a_day(self):
         self.write_cache("1.8.0", age=2 * 86400)
-        self.env["RELEASE_FAIL"] = "yes"
+        self.env.update(API_STATUS="000", PAGE_STATUS="000")
         result = self.run_ccacc("list")
         self.assertEqual(result.stderr, HINT)
         self.wait_for(lambda: self.urls() and time.time() - self.read_cache()["checked_at"] < 60)
@@ -349,20 +369,77 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.installer_args(), ["--prefix", str(self.install_dir)])
 
     def test_update_fails_closed(self):
-        cases = [({"RELEASE_FAIL": "yes"}, "Cannot read the latest ccacc release"),
+        cases = [({"API_STATUS": "500"}, "Cannot read the latest ccacc release"),
                  ({"RELEASE_RESPONSE": '{"tag_name":"main"}'}, "Cannot read the latest ccacc release"),
                  ({"INSTALLER_FAIL": "yes"}, "Cannot download the ccacc installer"),
                  ({"INSTALLER_EXIT": "1"}, "installer failed")]
         for overrides, message in cases:
             with self.subTest(overrides=overrides):
                 self.env = {key: value for key, value in self.env.items()
-                            if key not in ("RELEASE_FAIL", "INSTALLER_FAIL", "INSTALLER_EXIT")}
+                            if key not in ("API_STATUS", "INSTALLER_FAIL", "INSTALLER_EXIT")}
                 self.env["RELEASE_RESPONSE"] = json.dumps({"tag_name": "v1.8.0"})
                 self.env.update(overrides)
                 result = self.run_ccacc("update")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
         self.assertEqual(self.run_ccacc("update", "--bogus").returncode, 1)
+
+    # github.com fallback when the API gives no usable answer
+
+    def test_update_falls_back_to_the_release_page(self):
+        self.env["PAGE_REDIRECT"] = "https://github.com/geminiwen/ccacc/releases/tag/v1.8.0"
+        for overrides in ({"API_STATUS": "403"}, {"API_STATUS": "429"}, {"API_STATUS": "000"},
+                          {"API_STATUS": "200", "RELEASE_RESPONSE": "not json"}):
+            with self.subTest(overrides=overrides):
+                self.calls.unlink(missing_ok=True)
+                self.installer_log.unlink(missing_ok=True)
+                self.env.update(overrides)
+                result = self.run_ccacc("update")
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("Updating ccacc 1.3.8 to 1.8.0", result.stdout)
+                self.assertEqual(self.urls(), [LATEST_URL, LATEST_PAGE, INSTALLER_URL])
+                self.assertEqual(self.installer_args(), ["--prefix", str(self.install_dir)])
+
+    def test_background_check_uses_the_fallback(self):
+        self.env.update(API_STATUS="403",
+                        PAGE_REDIRECT="https://github.com/geminiwen/ccacc/releases/tag/v1.8.0")
+        self.assertEqual(self.run_ccacc("list").stderr, "")
+        self.wait_for_cache("1.8.0")
+        self.assertEqual(self.urls(), [LATEST_URL, LATEST_PAGE])
+
+    def test_fallback_rejects_no_release_malformed_and_foreign_redirects(self):
+        base = "https://github.com/geminiwen/ccacc/releases"
+        self.env["API_STATUS"] = "404"
+        for redirect in ("", base, base + "/tag/", base + "/tag/1.8.0", base + "/tag/v1.8",
+                         base + "/tag/v1.8.0-rc1", base + "/tag/v1.8.0/", base + "/tag/v1.8.0?x=1",
+                         base + "/tag/v1.8.0\x1b[31m", "https://evil.example/ " + base + "/tag/v1.8.0",
+                         "http://github.com/geminiwen/ccacc/releases/tag/v1.8.0",
+                         "https://github.com/evil/ccacc/releases/tag/v1.8.0",
+                         "https://github.com/geminiwen/ccacc2/releases/tag/v1.8.0",
+                         "https://github.com.evil.example/geminiwen/ccacc/releases/tag/v1.8.0",
+                         "https://evil.example/?u=" + base + "/tag/v1.8.0"):
+            with self.subTest(redirect=redirect):
+                self.env["PAGE_REDIRECT"] = redirect
+                result = self.run_ccacc("update")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("did not return a usable release", result.stderr)
+                self.assertFalse(self.installer_log.exists())
+                self.assertFalse(self.cache.exists())
+
+    def test_update_says_why_both_routes_failed(self):
+        before = self.script.read_bytes()
+        for api, page, message in (("403", "000", "API rate limit was hit"),
+                                   ("429", "500", "API rate limit was hit"),
+                                   ("000", "000", "GitHub could not be reached"),
+                                   ("500", "500", "did not return a usable release")):
+            with self.subTest(api=api, page=page):
+                self.env.update(API_STATUS=api, PAGE_STATUS=page)
+                result = self.run_ccacc("update")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertIn("Nothing was changed", result.stderr)
+                self.assertFalse(self.installer_log.exists())
+                self.assertEqual(self.script.read_bytes(), before)
 
     def test_help_lists_update(self):
         self.assertIn("update", self.run_ccacc("help").stdout)

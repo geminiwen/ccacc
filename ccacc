@@ -19,6 +19,7 @@ INSTALLER_URL="https://raw.githubusercontent.com/geminiwen/ccacc/main/install.sh
 INSTALL_COMMAND="curl -fsSL $INSTALLER_URL | bash"
 # The daily update check and 'ccacc update' read GitHub Releases, not tags or main.
 LATEST_RELEASE_URL="https://api.github.com/repos/geminiwen/ccacc/releases/latest"
+LATEST_RELEASE_PAGE="https://github.com/geminiwen/ccacc/releases/latest"
 UPDATE_CHECK_FILE="$HOME/.ccacc/update-check.json"
 UPDATE_CHECK_INTERVAL=86400
 
@@ -231,22 +232,42 @@ version_newer() {
     return 1
 }
 
-# Print the latest Release version (X.Y.Z, without the v) from the GitHub API;
-# nothing and a failure status when it cannot be read or is not a vX.Y.Z tag.
+# Print the latest Release version (X.Y.Z, without the v). The GitHub API comes
+# first; when it fails or answers with anything but a vX.Y.Z tag, the redirect of
+# the github.com latest-release page is read instead, because the API refuses
+# anonymous requests once a shared address has used up its rate limit.
+# Prints nothing on failure and returns 2 when the API rate limit was hit, 3 when
+# GitHub could not be reached, 1 otherwise.
 # Same HTTPS-only curl hardening as the installer; short timeouts.
 fetch_latest_release() {
-    local version
+    local response api_status web_status redirect version
     command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
-    version=$(curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' \
-            --connect-timeout 3 --max-time 10 -H 'Accept: application/vnd.github+json' \
-            "$LATEST_RELEASE_URL" 2>/dev/null \
-        | jq --slurp --exit-status --raw-output '
+    response=$(curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' \
+        --connect-timeout 3 --max-time 10 -H 'Accept: application/vnd.github+json' \
+        --write-out '\n%{http_code}' "$LATEST_RELEASE_URL" 2>/dev/null) || :
+    api_status=${response##*$'\n'}
+    if version=$(printf '%s' "${response%$'\n'*}" | jq --slurp --exit-status --raw-output '
             if length == 1 and (.[0] | type == "object") then
                 .[0].tag_name | select(type == "string")
                 | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+\\z")) | ltrimstr("v")
-            else empty end' 2>/dev/null) || return 1
-    valid_release_version "$version" || return 1
-    printf '%s\n' "$version"
+            else empty end' 2>/dev/null) && valid_release_version "$version"; then
+        printf '%s\n' "$version"
+        return 0
+    fi
+    # No --location: the redirect target is the answer and is never requested.
+    # Without any release it is .../releases, which the prefix check rejects.
+    response=$(curl --disable --fail --silent --proto '=https' --connect-timeout 3 --max-time 10 \
+        --output /dev/null --write-out '%{http_code} %{redirect_url}' \
+        "$LATEST_RELEASE_PAGE" 2>/dev/null) || :
+    web_status=${response%% *} redirect=${response#* }
+    version=${redirect#"${LATEST_RELEASE_PAGE%/latest}/tag/v"}
+    if [ "$version" != "$redirect" ] && valid_release_version "$version"; then
+        printf '%s\n' "$version"
+        return 0
+    fi
+    case "$api_status" in 403|429) return 2 ;; esac
+    [ "$web_status" != 000 ] || return 3
+    return 1
 }
 
 # ~/.ccacc must be a real directory owned by us, reached without symlinks.
@@ -354,7 +375,7 @@ with_update_check() {
 # shell setup; nothing secret is passed to it, and a source override in the
 # environment is dropped so the latest Release is what gets installed.
 update_command() (
-    local force=false latest directory script stage
+    local force=false latest directory script stage reason
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --force) force=true ;;
@@ -366,7 +387,12 @@ update_command() (
     command -v jq >/dev/null 2>&1 || { echo "Error: jq is required to update ccacc" >&2; return 1; }
     echo "Checking the latest ccacc release on GitHub..."
     latest=$(fetch_latest_release) || {
-        echo "Error: Cannot read the latest ccacc release from GitHub; nothing was changed" >&2
+        case $? in
+            2) reason="GitHub's API rate limit was hit for your network address, and the github.com fallback did not work either; try again later" ;;
+            3) reason="GitHub could not be reached; check your network connection" ;;
+            *) reason="GitHub did not return a usable release" ;;
+        esac
+        echo "Error: Cannot read the latest ccacc release: $reason. Nothing was changed" >&2
         return 1
     }
     write_update_check "$latest" || :

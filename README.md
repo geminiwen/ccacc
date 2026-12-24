@@ -61,6 +61,11 @@ running `ccacc`. The installer keeps `~/.ccacc/settings.json` and redoes the she
 setup. When already on the latest Release it says so and changes nothing, unless
 `--force` is given.
 
+The update check and the installer ask the GitHub API first. When it refuses or
+fails (for example because a shared address has used up its anonymous rate limit),
+they read the same answer from github.com instead. If that fails too, nothing is
+changed and `update` and the installer say why.
+
 At most once a day, `list`, `current` and `use` look up the latest Release in the
 background (they never wait for it) and cache the answer in
 `~/.ccacc/update-check.json`. When the cached Release is newer, they print one line

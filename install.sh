@@ -112,11 +112,50 @@ ccacc_install_main() (
     trap 'exit 143' TERM
     chmod 700 "$stage" || fail 'cannot secure staging directory'
 
+    # Lookups ask the GitHub API first and fall back to github.com, because the API
+    # refuses anonymous requests once a shared address has used up its rate limit.
+    # Both print the HTTP status (000: no answer at all); only it is read on failure.
+    lookup() {
+        curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 5 --max-time 20 --write-out '%{http_code}' --output "$1" "$2" || :
+    }
+    # $1 is the API status, $2 the github.com status, $3 the reason if GitHub answered.
+    lookup_failure() {
+        case "$1" in
+            403|429) printf '%s' "GitHub's API rate limit was hit for your network address, and the github.com fallback did not work either"; return ;;
+        esac
+        if [ "$2" = 000 ]; then
+            printf '%s' 'GitHub could not be reached; check your network connection'
+        else
+            printf '%s' "$3"
+        fi
+    }
+    # Print the commit of branch or tag $2 from the git ref advertisement in $1.
+    # Lines are "<4 hex length><sha> <ref>"; the first ref line also carries a flush
+    # marker (0000) in front and a NUL plus the capabilities behind. A branch wins
+    # over a tag of the same name, as in the commits API. For an annotated tag the
+    # "^{}" line names the commit; the plain line is only the tag object.
+    commit_from_refs() {
+        local line='' branch='' tag='' peeled='' sha
+        while IFS= read -r line; do
+            case "$line" in
+                *" refs/heads/$2") branch=${line%% *} ;;
+                *" refs/tags/$2") tag=${line%% *} ;;
+                *" refs/tags/$2^{}") peeled=${line%% *} ;;
+            esac
+        done < <({
+            # read -d '' stops at the NUL; the rest of that line is capabilities.
+            IFS= read -r -d '' line || exit 0
+            printf '%s\n' "$line"
+            IFS= read -r line
+            while IFS= read -r line; do printf '%s\n' "$line"; done
+        } <"$1")
+        sha=${branch:-${peeled:-$tag}}
+        [[ "$sha" =~ ^(0000)?[0-9a-f]{4}[0-9a-f]{40}$ ]] || return 1
+        printf '%s\n' "${sha:${#sha}-40}"
+    }
     if [ -n "$latest_release" ]; then
-        curl --disable --fail --silent --show-error --location --proto '=https' \
-            --proto-redir '=https' --output "$stage/release.json" \
-            "https://api.github.com/repos/$repo/releases/latest" \
-            || fail 'latest release lookup failed; existing installation was not changed; rerun the installer, or set CCACC_INSTALL_REF=main to install the development branch'
+        api_status=$(lookup "$stage/release.json" "https://api.github.com/repos/$repo/releases/latest")
         # Only a single object whose tag_name is vX.Y.Z is accepted; the tag
         # then goes through the same commit lookup as any other ref.
         ref=$(jq --slurp --exit-status --raw-output '
@@ -124,8 +163,19 @@ ccacc_install_main() (
                 .[0].tag_name | select(type == "string")
                 | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+\\z"))
             else empty end
-        ' "$stage/release.json") && [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-            || fail 'invalid latest release response; existing installation was not changed; set CCACC_INSTALL_REF=main to install the development branch'
+        ' "$stage/release.json" 2>/dev/null) || ref=
+        if ! [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # No --location: the redirect target is the answer and is never requested.
+            # Without any release it is .../releases, which the prefix check rejects.
+            response=$(curl --disable --fail --silent --proto '=https' --connect-timeout 5 --max-time 20 \
+                --output /dev/null --write-out '%{http_code} %{redirect_url}' \
+                "https://github.com/$repo/releases/latest") || :
+            web_status=${response%% *} redirect=${response#* }
+            ref=${redirect#"https://github.com/$repo/releases/tag/"}
+            [ "$ref" != "$redirect" ] && [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+                || fail "latest release lookup failed: $(lookup_failure "$api_status" "$web_status" \
+                    'GitHub did not return a usable vX.Y.Z release'); existing installation was not changed; rerun the installer later, or set CCACC_INSTALL_REF=main to install the development branch"
+        fi
         printf 'Installing the latest ccacc release, %s\n' "$ref"
     fi
     # Resolve mutable names once so a branch update cannot mix file revisions.
@@ -134,10 +184,7 @@ ccacc_install_main() (
     if ! [[ "$commit" =~ ^[0-9a-fA-F]{40}$ ]]; then
         encoded_ref=$(jq --null-input --raw-output --arg ref "$ref" '$ref | @uri') \
             || fail 'cannot encode CCACC_INSTALL_REF; existing installation was not changed'
-        curl --disable --fail --silent --show-error --location --proto '=https' \
-            --proto-redir '=https' --output "$stage/commit.json" \
-            "https://api.github.com/repos/$repo/commits/$encoded_ref" \
-            || fail 'commit lookup failed; existing installation was not changed; rerun the installer'
+        api_status=$(lookup "$stage/commit.json" "https://api.github.com/repos/$repo/commits/$encoded_ref")
         # Slurp rejects multiple JSON responses. Validate before command
         # substitution so a SHA containing a trailing newline cannot pass.
         commit=$(jq --slurp --exit-status --raw-output '
@@ -145,8 +192,13 @@ ccacc_install_main() (
                 .[0].sha | select(type == "string")
                 | select(length == 40 and test("^[0-9a-fA-F]+$"))
             else empty end
-        ' "$stage/commit.json") \
-            || fail 'invalid commit lookup response; existing installation was not changed'
+        ' "$stage/commit.json" 2>/dev/null) || commit=
+        if [ -z "$commit" ]; then
+            web_status=$(lookup "$stage/refs" "https://github.com/$repo/info/refs?service=git-upload-pack")
+            commit=$(commit_from_refs "$stage/refs" "$ref" 2>/dev/null) \
+                || fail "commit lookup failed: $(lookup_failure "$api_status" "$web_status" \
+                    "GitHub did not return a commit for $ref"); existing installation was not changed; rerun the installer later"
+        fi
     fi
     base=https://raw.githubusercontent.com/$repo/$commit
     for file in ccacc ccacc_shell.sh; do

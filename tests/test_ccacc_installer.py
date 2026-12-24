@@ -25,6 +25,21 @@ INSTALLER = ROOT / "install.sh"
 TOOLS = ("bash", "jq", "mkdir", "mktemp", "chmod", "cp", "mv", "rm", "ln")
 COMMIT = "1234567890abcdef" * 2 + "12345678"
 NEXT_COMMIT = "abcdef1234567890" * 2 + "abcdef12"
+TAG_OBJECT = "fedcba0987654321" * 2 + "fedcba09"
+API = "https://api.github.com/repos/geminiwen/ccacc/"
+PAGE = "https://github.com/geminiwen/ccacc/releases/latest"
+REFS = "https://github.com/geminiwen/ccacc/info/refs?service=git-upload-pack"
+
+
+def ref_advertisement(*refs):
+    """The pkt-line body GitHub serves for info/refs; refs are (sha, name)."""
+    def packet(text):
+        return "%04x%s" % (len(text) + 4, text)
+    lines = [sha + " " + name for sha, name in refs]
+    lines[0] += "\0multi_ack symref=HEAD:refs/heads/main agent=git/github"
+    return packet("# service=git-upload-pack\n") + "0000" + "".join(packet(line + "\n") for line in lines) + "0000"
+
+
 CORE = r'''#!/bin/bash
 set -eu
 printf '%s\0' "$0" "$@" >> "$SETUP_LOG"
@@ -43,25 +58,43 @@ HELPER = "#!/bin/bash\nFIXTURE_HELPER=ready\n"
 CURL = r'''#!/bin/bash
 set -eu
 printf '%s\0' "$@" >> "$DOWNLOAD_LOG"
-output= url=
+output= url= format= location=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --output) output=$2; shift 2 ;;
         --proto|--proto-redir) [ "$2" = '=https' ] || exit 87; shift 2 ;;
-        https://raw.githubusercontent.com/*|https://api.github.com/*) url=$1; shift ;;
-        --disable|--fail|--silent|--show-error|--location) shift ;;
+        --write-out) format=$2; shift 2 ;;
+        --connect-timeout|--max-time) shift 2 ;;
+        --location) location=yes; shift ;;
+        https://raw.githubusercontent.com/*|https://api.github.com/*|https://github.com/*) url=$1; shift ;;
+        --disable|--fail|--silent|--show-error) shift ;;
         *) exit 88 ;;
     esac
 done
+# $1 HTTP status, $2 redirect target; %{...} fields as curl --write-out prints them.
+answer() {
+    format=${format//'%{http_code}'/$1}
+    printf '%s' "${format//'%{redirect_url}'/${2:-}}"
+    case "$1" in 000) exit 7 ;; 2*|3*) exit 0 ;; *) exit 22 ;; esac
+}
 case "$url" in
     https://api.github.com/*/releases/latest)
-        [ "${RELEASE_FAIL:-}" != yes ] || exit 22
+        [ "${RELEASE_STATUS:-200}" = 200 ] || answer "$RELEASE_STATUS"
         printf '%s' "$RELEASE_RESPONSE" > "$output"
-        exit 0 ;;
+        answer 200 ;;
     https://api.github.com/*)
-        [ "${API_FAIL:-}" != yes ] || exit 22
+        [ "${API_STATUS:-200}" = 200 ] || answer "$API_STATUS"
         printf '%s' "$COMMIT_RESPONSE" > "$output"
-        exit 0 ;;
+        answer 200 ;;
+    https://github.com/*/releases/latest)
+        # Following the redirect would lose the answer.
+        [ "$location" = no ] && [ "$output" = /dev/null ] || exit 85
+        [ "${WEB_STATUS:-200}" = 200 ] || answer "$WEB_STATUS"
+        answer 302 "$PAGE_REDIRECT" ;;
+    https://github.com/*/info/refs\?service=git-upload-pack)
+        [ "${WEB_STATUS:-200}" = 200 ] || answer "$WEB_STATUS"
+        /bin/cp "$REFS_FILE" "$output"
+        answer 200 ;;
 esac
 file=${url##*/}
 case "$file" in ccacc|ccacc_shell.sh) ;; *) exit 89 ;; esac
@@ -113,12 +146,22 @@ class InstallerTests(unittest.TestCase):
                         DOWNLOAD_LOG=str(self.download_log), STAGE_LOG=str(self.stage_log),
                         COMMIT_RESPONSE='{"sha":"' + COMMIT + '"}',
                         RELEASE_RESPONSE='{"tag_name":"v1.0.0","name":"ccacc 1.0.0"}',
+                        # github.com knows no Release and no ref unless a test adds them.
+                        PAGE_REDIRECT="https://github.com/geminiwen/ccacc/releases",
+                        REFS_FILE=str(self.fixture / "refs"),
                         BRANCH_STATE=str(self.fixture / "branch-state"), NEXT_COMMIT=NEXT_COMMIT,
                         EXPECTED_CORE=str(self.prefix / "ccacc"))
+        self.set_refs((COMMIT, "HEAD"))
         for name in ("BASH_ENV", "ENV", "ZDOTDIR", "CLAUDE_CONFIG_DIR",
                      "CCACC_INSTALL_REPO", "CCACC_INSTALL_REF", "SETUP_EXIT", "DOWNLOAD_FAIL",
-                     "API_FAIL", "RELEASE_FAIL", "MUTABLE_REF_ADVANCES", "FAKE_UNAME"):
+                     "API_STATUS", "RELEASE_STATUS", "WEB_STATUS", "MUTABLE_REF_ADVANCES", "FAKE_UNAME"):
             self.env.pop(name, None)
+
+    def set_refs(self, *refs):
+        Path(self.env["REFS_FILE"]).write_text(ref_advertisement(*refs))
+
+    def urls(self):
+        return [arg for arg in self.log_args(self.download_log) if arg.startswith("https://")]
 
     def executable(self, name, body):
         path = self.bin / name
@@ -216,7 +259,7 @@ class InstallerTests(unittest.TestCase):
         for commit in (COMMIT, COMMIT.upper()):
             with self.subTest(commit=commit):
                 self.download_log.unlink(missing_ok=True)
-                self.env.update(CCACC_INSTALL_REF=commit, API_FAIL="yes")
+                self.env.update(CCACC_INSTALL_REF=commit, API_STATUS="403")
                 self.run_installer()
                 urls = [arg for arg in self.log_args(self.download_log) if arg.startswith("https://")]
                 self.assertEqual(urls, ["https://raw.githubusercontent.com/geminiwen/ccacc/" + commit + "/" + name
@@ -230,16 +273,16 @@ class InstallerTests(unittest.TestCase):
                      '{"sha":"' + COMMIT[:-1] + '"}', '{"sha":"' + "g" * 40 + '"}',
                      '{"sha":"' + COMMIT + '\\n"}',
                      '{"sha":"' + COMMIT + '"}\n{"sha":"' + NEXT_COMMIT + '"}']
-        for api_fail, response in [("yes", self.env["COMMIT_RESPONSE"]),
-                                   *(("", response) for response in responses)]:
-            with self.subTest(api_fail=api_fail, response=response):
+        for api_status, response in [("500", self.env["COMMIT_RESPONSE"]),
+                                   *(("200", response) for response in responses)]:
+            with self.subTest(api_status=api_status, response=response):
                 self.download_log.unlink(missing_ok=True)
-                self.env.update(API_FAIL=api_fail, COMMIT_RESPONSE=response, CCACC_INSTALL_REF="main")
+                self.env.update(API_STATUS=api_status, COMMIT_RESPONSE=response, CCACC_INSTALL_REF="main")
                 self.run_installer(success=False)
                 self.assert_old_pair()
                 self.assertFalse(self.stage_log.exists())
                 urls = [arg for arg in self.log_args(self.download_log) if arg.startswith("https://")]
-                self.assertEqual(urls, ["https://api.github.com/repos/geminiwen/ccacc/commits/main"])
+                self.assertEqual(urls, [API + "commits/main", REFS])
 
     def test_default_resolves_latest_release_then_its_commit(self):
         self.env["RELEASE_RESPONSE"] = '{"tag_name":"v1.10.2","draft":false}'
@@ -262,7 +305,7 @@ class InstallerTests(unittest.TestCase):
                             ("feature/x", "commits/feature%2Fx"), (COMMIT, None)):
             with self.subTest(ref=ref):
                 self.download_log.unlink(missing_ok=True)
-                self.env.update(CCACC_INSTALL_REF=ref, RELEASE_FAIL="yes")
+                self.env.update(CCACC_INSTALL_REF=ref, RELEASE_STATUS="500")
                 self.run_installer()
                 urls = [arg for arg in self.log_args(self.download_log) if arg.startswith("https://")]
                 self.assertFalse(any(url.endswith("/releases/latest") for url in urls), urls)
@@ -277,18 +320,102 @@ class InstallerTests(unittest.TestCase):
                      '{"tag_name":"v1.0.0\\u001b[31m"}', '{"tag_name":"../v1.0.0"}',
                      '{"tag_name":["v1.0.0"]}',
                      '{"tag_name":"v1.0.0"}\n{"tag_name":"v2.0.0"}']
-        for release_fail, response in [("yes", self.env["RELEASE_RESPONSE"]),
-                                       *(("", response) for response in responses)]:
-            with self.subTest(release_fail=release_fail, response=response):
+        for release_status, response in [("500", self.env["RELEASE_RESPONSE"]),
+                                       *(("200", response) for response in responses)]:
+            with self.subTest(release_status=release_status, response=response):
                 self.download_log.unlink(missing_ok=True)
-                self.env.update(RELEASE_FAIL=release_fail, RELEASE_RESPONSE=response)
+                self.env.update(RELEASE_STATUS=release_status, RELEASE_RESPONSE=response)
                 result = self.run_installer(success=False)
                 self.assert_old_pair()
                 self.assertFalse(self.stage_log.exists())
                 self.assertIn("existing installation was not changed", result.stderr)
                 self.assertIn("CCACC_INSTALL_REF=main", result.stderr)
                 urls = [arg for arg in self.log_args(self.download_log) if arg.startswith("https://")]
-                self.assertEqual(urls, ["https://api.github.com/repos/geminiwen/ccacc/releases/latest"])
+                self.assertEqual(urls, [API + "releases/latest", PAGE])
+
+    # github.com fallback when the API gives no usable answer
+
+    def test_rate_limited_api_falls_back_for_release_and_commit(self):
+        self.env.update(RELEASE_STATUS="403", API_STATUS="403",
+                        PAGE_REDIRECT="https://github.com/geminiwen/ccacc/releases/tag/v1.0.0")
+        self.set_refs((NEXT_COMMIT, "HEAD"), (NEXT_COMMIT, "refs/heads/main"),
+                      (TAG_OBJECT, "refs/tags/v1.0.0"), (COMMIT, "refs/tags/v1.0.0^{}"))
+        result = self.run_installer()
+        self.assertEqual(result.stderr, "")
+        self.assertIn("Installing the latest ccacc release, v1.0.0", result.stdout)
+        raw = "https://raw.githubusercontent.com/geminiwen/ccacc/" + COMMIT
+        self.assertEqual(self.urls(), [API + "releases/latest", PAGE, API + "commits/v1.0.0", REFS,
+                                       raw + "/ccacc", raw + "/ccacc_shell.sh"])
+
+    def test_fallback_resolves_exact_refs(self):
+        other = (NEXT_COMMIT, "HEAD")
+        cases = [
+            ("annotated tag", "v1.0.0", [other, (TAG_OBJECT, "refs/tags/v1.0.0"), (COMMIT, "refs/tags/v1.0.0^{}")]),
+            ("lightweight tag", "v1.0.0", [other, (COMMIT, "refs/tags/v1.0.0")]),
+            ("branch", "feature/x", [other, (COMMIT, "refs/heads/feature/x"), (NEXT_COMMIT, "refs/heads/x")]),
+            ("branch before tag", "v1.0.0", [other, (COMMIT, "refs/heads/v1.0.0"),
+                                             (TAG_OBJECT, "refs/tags/v1.0.0"), (NEXT_COMMIT, "refs/tags/v1.0.0^{}")]),
+            ("first line", "main", [(COMMIT, "refs/heads/main"), (NEXT_COMMIT, "refs/heads/main2")]),
+            ("similar names", "v1.0.0", [other, (NEXT_COMMIT, "refs/heads/old/v1.0.0"),
+                                         (NEXT_COMMIT, "refs/tags/v1.0.0-rc1"), (COMMIT, "refs/tags/v1.0.0"),
+                                         (NEXT_COMMIT, "refs/tags/v1.0.01")])]
+        self.env["API_STATUS"] = "403"
+        for label, ref, refs in cases:
+            with self.subTest(label):
+                self.download_log.unlink(missing_ok=True)
+                self.env["CCACC_INSTALL_REF"] = ref
+                self.set_refs(*refs)
+                self.run_installer()
+                self.assertEqual(self.urls()[1:], [REFS] + [
+                    "https://raw.githubusercontent.com/geminiwen/ccacc/" + COMMIT + "/" + name
+                    for name in ("ccacc", "ccacc_shell.sh")])
+
+    def test_fallback_rejects_similar_refs_and_malformed_data(self):
+        self.existing_pair()
+        self.env.update(API_STATUS="404", CCACC_INSTALL_REF="v1.0.0")
+        bodies = [ref_advertisement((COMMIT, "HEAD"), *((COMMIT, name) for name in (
+                      "refs/tags/v1.0.01", "refs/tags/v1.0.0-rc1", "refs/tags/xv1.0.0", "refs/tags/v1x0x0",
+                      "refs/heads/old/v1.0.0", "refs/remotes/v1.0.0", "refs/pull/v1.0.0/head"))),
+                  "", "<html>not git</html>\n", COMMIT + " refs/tags/v1.0.0\n"]
+        for sha in (COMMIT[:-1], COMMIT + "0" * 24, "g" * 40, ""):
+            bodies.append(ref_advertisement((COMMIT, "HEAD"), (sha, "refs/tags/v1.0.0")))
+        for body in bodies:
+            with self.subTest(body=body):
+                Path(self.env["REFS_FILE"]).write_text(body)
+                result = self.run_installer(success=False)
+                self.assertIn("did not return a commit for v1.0.0", result.stderr)
+                self.assertFalse(self.stage_log.exists())
+                self.assert_old_pair()
+
+    def test_release_fallback_rejects_malformed_and_foreign_redirects(self):
+        self.existing_pair()
+        base = "https://github.com/geminiwen/ccacc/releases"
+        self.env["RELEASE_STATUS"] = "404"
+        for redirect in ("", base, base + "/tag/", base + "/tag/main", base + "/tag/v1.0", base + "/tag/v1.0.0-rc1",
+                         base + "/tag/v1.0.0/", base + "/tag/v1.0.0\x1b[31m", "https://evil.example/ " + base + "/tag/v1.0.0", base + "/tag/v1.0.0?x=1",
+                         "http://github.com/geminiwen/ccacc/releases/tag/v1.0.0",
+                         "https://github.com/evil/ccacc/releases/tag/v1.0.0",
+                         "https://evil.example/geminiwen/ccacc/releases/tag/v1.0.0"):
+            with self.subTest(redirect=redirect):
+                self.env["PAGE_REDIRECT"] = redirect
+                result = self.run_installer(success=False)
+                self.assertIn("did not return a usable vX.Y.Z release", result.stderr)
+                self.assertFalse(self.stage_log.exists())
+                self.assert_old_pair()
+
+    def test_both_routes_failing_says_why_and_changes_nothing(self):
+        self.existing_pair()
+        for ref in ("", "main"):
+            for api, web, message in (("403", "000", "API rate limit was hit"),
+                                      ("429", "500", "API rate limit was hit"),
+                                      ("000", "000", "GitHub could not be reached")):
+                with self.subTest(ref=ref, api=api, web=web):
+                    self.env.update(CCACC_INSTALL_REF=ref, RELEASE_STATUS=api, API_STATUS=api, WEB_STATUS=web)
+                    result = self.run_installer(success=False)
+                    self.assertIn(message, result.stderr)
+                    self.assertIn("existing installation was not changed", result.stderr)
+                    self.assertFalse(self.stage_log.exists())
+                    self.assert_old_pair()
 
     def test_short_sha_is_resolved_through_api(self):
         self.env["CCACC_INSTALL_REF"] = COMMIT[:12]

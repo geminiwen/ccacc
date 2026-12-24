@@ -729,8 +729,8 @@ stop_claude() {
             fi
             kill -"$signal" "$pid" 2>/dev/null || true
         done
-        # About 5 seconds: 20 polls, each 0.2 s plus the process listing.
-        for ((attempt=0; attempt<20; attempt++)); do
+        # At least 5 seconds between signals: 25 sleeps of 0.2 s, plus the process listings.
+        for ((attempt=0; attempt<25; attempt++)); do
             if ! pids=$(claude_process_ids); then
                 echo -e "${RED}Error: Could not verify Claude Code shutdown; account not switched${NC}"
                 return 1

@@ -399,7 +399,7 @@ printf '0' > "$HOME/inspections"
 claude_process_ids() {
     local n=$(cat "$HOME/inspections")
     printf '%s' "$((n+1))" > "$HOME/inspections"
-    if [ "$n" -lt 23 ]; then printf 'fixture-pid\n'; fi
+    if [ "$n" -lt 28 ]; then printf 'fixture-pid\n'; fi
 }
 kill() { printf '%s\n' "$*" >> "$HOME/signals"; }
 sleep() { :; }

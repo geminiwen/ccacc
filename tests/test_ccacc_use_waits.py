@@ -219,11 +219,11 @@ perl -MTime::HiRes=time -e 'printf "took %.3f\n", time - $ARGV[0]' "$SECONDS_BEF
         took = float(self.stop(body).stdout.split("took ")[1])
         self.assertLess(took, 0.8)
 
-    def test_kill_follows_only_after_about_five_seconds(self):
-        # A fake clock: every sleep advances it, every process listing takes 0.06 s.
+    def test_kill_follows_only_after_five_seconds(self):
+        # A fake clock: every sleep advances it, process listings take no time (the shortest wait).
         body = r'''
 clock() { printf '%s\n' "$1" >> "$HOME/clock"; }
-claude_process_ids() { clock 0.06; echo 4242; }
+claude_process_ids() { echo 4242; }
 sleep() { clock "$1"; }
 kill() { clock "kill $*"; }
 stop_claude
@@ -237,8 +237,8 @@ stop_claude
             else:
                 now += float(line)
         self.assertEqual([line for line, _ in signals], ["kill -TERM 4242", "kill -KILL 4242"])
-        self.assertTrue(4.5 <= signals[1][1] - signals[0][1] <= 6, signals)
-        self.assertTrue(4.5 <= now - signals[1][1] <= 6, now)
+        self.assertTrue(4.99 <= signals[1][1] - signals[0][1] <= 6, signals)
+        self.assertTrue(4.99 <= now - signals[1][1] <= 6, now)
 
 
 if __name__ == "__main__":

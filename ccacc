@@ -192,8 +192,8 @@ Both use (even the active account) and new delete ~/.claude/skills/synced,
 ~/.claude/accounts/.switch-data.
 Switching accounts and new clear cache/my-closed-issues.json and
 mcp-needs-auth-cache.json under ~/.claude.
-Switching accounts and new also set syncClaudeAiSkills and syncClaudeAiPlugins to false in
-~/.claude/settings.json. Selecting the active account leaves settings alone.
+Both also set enableArtifact, syncClaudeAiSkills and syncClaudeAiPlugins to false in
+~/.claude/settings.json and keep its other settings.
 
 Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
 and also turns YOLO on after 'new' and 'save'.
@@ -2577,17 +2577,18 @@ SWITCH_CACHES=(policy-limits.json policy-limits.json.stamp.json policy-limits.js
 # Synced skills and plugins are never kept: Claude Code downloads them again from claude.ai.
 SKILL_CLEANUP_PATHS=("$CONFIG_DIR/skills/.trash" "$CONFIG_DIR/skills/synced" "$SWITCH_STORE/skills/synced"
     "$CONFIG_DIR/plugins/synced" "$SWITCH_STORE/plugins/synced")
-SYNC_SETTINGS='{"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false}'
+# Every successful use and new turns these off in Claude Code's settings.json.
+OFF_SETTINGS='{"enableArtifact":false,"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false}'
 SWITCH_BUDDY=cc-plugin-buddy/buddies.json
 
 # Validate before prompts and re-read after Claude stops. Only replace the
-# settings file when the top-level flag actually needs changing.
-skill_sync_settings() (
+# settings file when a top-level flag actually needs changing.
+off_settings() (
     local file="$CONFIG_DIR/settings.json" temp
     _ccacc_shell_path "$file" file || return 1
     if [ -f "$file" ]; then
         jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null || return 1
-        if jq -e --argjson off "$SYNC_SETTINGS" '. as $s | all($off | keys[]; $s[.] == false)' "$file" >/dev/null; then
+        if jq -e --argjson off "$OFF_SETTINGS" '. as $s | all($off | keys[]; $s[.] == false)' "$file" >/dev/null; then
             return 0
         fi
     fi
@@ -2597,15 +2598,15 @@ skill_sync_settings() (
     temp=$(mktemp "$CONFIG_DIR/.settings.XXXXXXXX") || return 1
     trap 'rm -f "$temp"' EXIT
     if [ -f "$file" ]; then
-        jq --argjson off "$SYNC_SETTINGS" '. + $off' "$file" > "$temp" || return 1
+        jq --argjson off "$OFF_SETTINGS" '. + $off' "$file" > "$temp" || return 1
     else
-        jq -n --argjson off "$SYNC_SETTINGS" '$off' > "$temp" || return 1
+        jq -n --argjson off "$OFF_SETTINGS" '$off' > "$temp" || return 1
     fi
     mv -f "$temp" "$file"
 )
 
-check_skill_sync_settings() {
-    skill_sync_settings check || {
+check_off_settings() {
+    off_settings check || {
         echo "Error: Cannot safely update $CONFIG_DIR/settings.json; expected a JSON object in a regular file" >&2
         return 1
     }
@@ -2794,10 +2795,10 @@ use_command() (
     }
     check_ready || return 1
     active=$(active_account)
+    check_off_settings || return 1
     if [ "$active" = "$name" ]; then
         skill_paths_safe
     else
-        check_skill_sync_settings || return 1
         switch_paths_safe
     fi || { echo "Error: Unsafe account data path; account unchanged" >&2; return 1; }
     # Opt-in session handoff is fully preflighted here, before any prompt,
@@ -2860,6 +2861,7 @@ use_command() (
         rm -f "$UNNAMED_SESSION_FILE" || return 1
         # Re-apply the saved Surge policies, undoing manual changes in Surge.
         apply_surge "$name" || return 1
+        off_settings apply || return 1
         clear_skill_paths || return 1
         ok "${name} is already active"
         return 0
@@ -2880,7 +2882,7 @@ use_command() (
     if [ -n "$allow_handoff" ]; then handoff_preflight "$active" "$name" || return 1; fi
     note_device_keys
     if [ -n "$active" ]; then backup_active || return 1; fi
-    check_skill_sync_settings || return 1
+    check_off_settings || return 1
     # Ctrl-C or a closed terminal from here on would leave one account's login with the other's files,
     # and the next use would then back up the wrong login over the old account.
     trap '' HUP INT TERM
@@ -2896,7 +2898,7 @@ use_command() (
     apply_surge "$name" || return 1
     mv -f "$staged_mode" "$LAUNCH_MODE_FILE" || return 1
     rm -f "$UNNAMED_SESSION_FILE" || return 1
-    skill_sync_settings apply || return 1
+    off_settings apply || return 1
     clear_skill_paths || return 1
     if [ -n "$allow_handoff" ]; then handoff_apply "$active" "$name"; fi
     trap - HUP TERM
@@ -3288,7 +3290,7 @@ cleanup_session_commit() {
     cleanup_stop_processes && cleanup_runtime_is_safe || {
         echo "Error: Live or unverifiable processes/runtime owners; cleanup incomplete" >&2; return 1;
     }
-    check_skill_sync_settings && skill_paths_safe || return 1
+    check_off_settings && skill_paths_safe || return 1
     # use discards only a logged-out session. A login completed while Claude was
     # still running is never thrown away; it must be saved instead.
     if [ "$command" = use ] && ! unnamed_session_is_logged_out; then
@@ -3447,10 +3449,10 @@ new_command() {
             echo -e "${YELLOW}Note: Surge is not running, skipped its setup${NC}"
         fi
     fi
-    check_skill_sync_settings && cleanup_session_preflight || return 1
+    check_off_settings && cleanup_session_preflight || return 1
     cleanup_session_commit new || return 1
     # Failed cleanup must leave even a missing settings file untouched.
-    skill_sync_settings apply || return 1
+    off_settings apply || return 1
     ok "Cleaned current account; started an unnamed, logged-out Claude session"
     if [ "$picks" != "{}" ] && switch_surge 'unnamed session' "$picks"; then
         :

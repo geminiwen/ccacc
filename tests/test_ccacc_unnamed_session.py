@@ -16,8 +16,8 @@ import test_ccacc_shell_integration as integration
 os.environ["CCACC_NO_WEEKLY_RESET"] = "1"
 # list/current/use refresh the latest Release from GitHub; fixtures forbid the network.
 os.environ["CCACC_NO_UPDATE_CHECK"] = "1"
-# What use and new write into ~/.claude/settings.json: skill and plugin sync off.
-SYNC_OFF = {"syncClaudeAiSkills": False, "syncClaudeAiPlugins": False}
+# What use and new write into ~/.claude/settings.json: artifacts, skill and plugin sync off.
+SETTINGS_OFF = {"enableArtifact": False, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False}
 
 
 class UnnamedSessionTests(unittest.TestCase):
@@ -281,7 +281,7 @@ mv "$HOME/logged-in.json" "$HOME/.claude.json"
         self.assertEqual(self.fixture.cli("timezone", "kept").stdout, "UTC\n")
         self.assertEqual(self.fixture.cli("timezone", success=False).returncode, 3)
         self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text()),
-                         {"shared": {"keep": True}, **SYNC_OFF})
+                         {"shared": {"keep": True}, **SETTINGS_OFF})
         self.assertEqual(json.loads(self.config.read_text())["mcpServers"], {"shared": {}})
         operations = self.operations()
         self.assertLess(operations.index("stop"), operations.index("write"))
@@ -1496,7 +1496,7 @@ main new
         self.assertEqual(json.loads((root / "cc-plugin-buddy/buddies.json").read_text()),
                          {key: {name: key + name} for key in ("accounts", "hints")})
         self.assertEqual(json.loads((root / "settings.json").read_text()),
-                         {"shared": {"keep": True}, **SYNC_OFF})
+                         {"shared": {"keep": True}, **SETTINGS_OFF})
 
     def test_use_mixed_sync_roundtrip(self):
         self.switch_profiles()
@@ -1563,19 +1563,37 @@ main new
         settings = self.home / ".claude/settings.json"
         settings.unlink()
         self.run_body("main use other --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), SYNC_OFF)
-        settings.write_text('{"syncClaudeAiSkills":false, "keep":[1], "syncClaudeAiPlugins":false}')
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+        settings.write_text('{"syncClaudeAiSkills":false, "keep":[1], "syncClaudeAiPlugins":false, "enableArtifact":false}')
         before = settings.stat()
         self.run_body("main use kept --no-yolo && main new")
         self.assertEqual(settings.stat().st_ino, before.st_ino)
         self.assertEqual(settings.stat().st_mtime_ns, before.st_mtime_ns)
         settings.write_text('{"syncClaudeAiSkills":"false"}')
         self.run_body("main use kept --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), SYNC_OFF)
-        # One flag already off: only the missing one is added.
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+        # Some flags already off: only the missing ones are added.
         settings.write_text('{"syncClaudeAiSkills":false, "keep":1}')
         self.run_body("main use other --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), {"keep": 1, **SYNC_OFF})
+        self.assertEqual(json.loads(settings.read_text()), {"keep": 1, **SETTINGS_OFF})
+        # The two sync flags off from an older ccacc: enableArtifact still changes.
+        settings.write_text('{"syncClaudeAiSkills":false, "syncClaudeAiPlugins":false, "enableArtifact":true}')
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+
+    def test_use_active_account_turns_settings_off(self):
+        self.switch_profiles()
+        settings = self.home / ".claude/settings.json"
+        settings.write_text('{"enableArtifact":true, "keep":{"a":[1]}, "syncClaudeAiSkills":true}')
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual(json.loads(settings.read_text()), {"keep": {"a": [1]}, **SETTINGS_OFF})
+        before = settings.stat()
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual((settings.stat().st_ino, settings.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        settings.unlink()
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+        self.assertNotIn("stop", self.operations())
 
     def test_skill_sync_invalid_settings_and_links_block_before_stop(self):
         self.switch_profiles()
@@ -1590,7 +1608,7 @@ main new
             else:
                 settings.write_text(content)
             before = self.snapshot()
-            for command in ("main use other --no-yolo", "main new"):
+            for command in ("main use other --no-yolo", "main use kept --no-yolo", "main new"):
                 self.run_body(command, success=False)
                 self.assertEqual(self.snapshot(), before)
                 self.assertNotIn("stop", self.operations())
@@ -1650,7 +1668,8 @@ main new
         skills = self.home / ".claude/skills/synced"
         self.assertFalse(skills.exists())
         self.assertFalse((skills.parent / ".trash").exists())
-        self.assertTrue(json.loads((self.home / ".claude/settings.json").read_text())["syncClaudeAiSkills"])
+        self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text()),
+                         {"shared": {"keep": True}, **SETTINGS_OFF})
         self.assertFalse((self.accounts / ".switch-data").exists())
         legacy = self.accounts / ".switch-data/skills/synced"
         legacy.mkdir(parents=True)
@@ -1714,7 +1733,7 @@ main new
         self.assertIn("history restored", result.stderr)
         self.assertEqual({p: v[0] for p, v in self.snapshot().items()}, {p: v[0] for p, v in before.items()})
         self.run_body("main new")
-        self.assertEqual(json.loads((root / "settings.json").read_text()), SYNC_OFF)
+        self.assertEqual(json.loads((root / "settings.json").read_text()), SETTINGS_OFF)
         for name in directories + files:
             self.assertFalse((root / name).exists(), name)
         for name in keep:
@@ -1746,7 +1765,7 @@ main new
                      "accounts/.timezones/saved", "accounts/.aliases/saved.json", "accounts/.check.enc"):
             path = self.home / ".claude" / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(SYNC_OFF) if name == "settings.json"
+            path.write_text(json.dumps(SETTINGS_OFF) if name == "settings.json"
                             else "preserve fixture shared/profile asset")
             preserved[path] = path.read_bytes()
         other = self.home / "other-config/.credentials.json"

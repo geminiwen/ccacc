@@ -458,13 +458,12 @@ Claude Code downloads both again from claude.ai for the logged-in account.
 Cancelling leaves these directories untouched. Local skills and plugins
 (including `plugins/.trash`) stay in place.
 
-When switching to a different saved profile (including from a logged-out session)
-or running `new`, ccacc also [turns off skill sync](https://code.claude.com/docs/en/skills#turn-off-skill-sync)
-and plugin sync by setting the top-level `syncClaudeAiSkills` and
+Every successful `use` (including selecting the active profile again) and `new`
+also turn off artifacts, [skill sync](https://code.claude.com/docs/en/skills#turn-off-skill-sync)
+and plugin sync by setting the top-level `enableArtifact`, `syncClaudeAiSkills` and
 `syncClaudeAiPlugins` to `false` in `~/.claude/settings.json`.
-It preserves other settings, creates the file if missing and skips writing if
-both flags are already false. A symlink or invalid JSON object blocks the operation.
-Selecting the active profile again leaves this setting unchanged.
+ccacc preserves other settings, creates the file if missing and skips writing if
+all three flags are already false. A symlink or invalid JSON object blocks the operation.
 
 Every actual `use` switch clears `policy-limits.json`, its `.stamp.json` and
 `.signature.json` files, `remote-settings.json`, its `.signature.json` and

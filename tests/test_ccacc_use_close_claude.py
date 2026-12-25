@@ -85,7 +85,8 @@ printf '%s\n' "$remaining"
 
     def test_already_active_closes_nothing(self):
         self.run_body("main use sydney --close-claude --no-yolo")
-        self.assertEqual(self.operations(), ["stage", "surge"])
+        # The second stage is the settings.json update.
+        self.assertEqual(self.operations(), ["stage", "surge", "stage"])
 
     def refuses_unchanged(self, args, message, pty=False):
         before = self.snapshot()

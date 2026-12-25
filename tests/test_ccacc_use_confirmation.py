@@ -535,7 +535,8 @@ main use tokyo --no-yolo
         self.assertNotIn("Confirm outgoing backup", result.stderr)
         self.assertNotIn("Backed up ", result.stderr)
         self.assertEqual({p: p.read_bytes() for p in before}, before)
-        self.assertEqual(self.operations(), ["stage", "surge"])
+        # The second stage is the settings.json update.
+        self.assertEqual(self.operations(), ["stage", "surge", "stage"])
         self.assertTrue(json.loads((self.accounts / ".launch-mode").read_text())["yolo"])
 
 

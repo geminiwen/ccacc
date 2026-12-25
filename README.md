@@ -138,6 +138,12 @@ uses the private validated `.unnamed-session` record. Legacy raw
 validated zone with status `0`, or returns empty output and status `3` for an
 unnamed default. Invalid active metadata returns status `1` and blocks hooked launch.
 
+`use`, `new`, `save` and `rm` of the active profile also write that zone to `env.TZ` in
+`~/.claude/settings.json`, so Claude started without the hook gets it too. A default
+session has no zone, so `env.TZ` is removed. Other `env` variables are kept. Claude Code
+prefers this value over the shell's `TZ`; do not edit it by hand, the next `use` resets it.
+Save and rm only warn if they cannot update it.
+
 On every hooked `claude` launch, the hook reads the current zone and forces
 `BROWSER=false`. Only the child environment changes; the caller's `TZ` and
 `BROWSER` stay unchanged. The hook calls the native `claude` executable on PATH,
@@ -459,11 +465,14 @@ Cancelling leaves these directories untouched. Local skills and plugins
 (including `plugins/.trash`) stay in place.
 
 Every successful `use` (including selecting the active profile again) and `new`
-also turn off artifacts, [skill sync](https://code.claude.com/docs/en/skills#turn-off-skill-sync)
-and plugin sync by setting the top-level `enableArtifact`, `syncClaudeAiSkills` and
-`syncClaudeAiPlugins` to `false` in `~/.claude/settings.json`.
+also turn off artifacts, [skill sync](https://code.claude.com/docs/en/skills#turn-off-skill-sync),
+plugin sync and [claude.ai connectors](https://code.claude.com/docs/en/mcp#disable-claude-ai-connectors)
+(Gmail, Slack and so on) by setting the top-level `enableArtifact`, `syncClaudeAiSkills`
+and `syncClaudeAiPlugins` to `false` and `disableClaudeAiConnectors` to `true` in
+`~/.claude/settings.json`. MCP servers you added yourself keep working.
 ccacc preserves other settings, creates the file if missing and skips writing if
-all three flags are already false. A symlink or invalid JSON object blocks the operation.
+nothing changes. A symlink or invalid JSON object blocks the operation.
+The same file's `env.TZ` follows the session timezone, see [below](#timezones-and-launches).
 
 Every actual `use` switch clears `policy-limits.json`, its `.stamp.json` and
 `.signature.json` files, `remote-settings.json`, its `.signature.json` and

@@ -192,8 +192,10 @@ Both use (even the active account) and new delete ~/.claude/skills/synced,
 ~/.claude/accounts/.switch-data.
 Switching accounts and new clear cache/my-closed-issues.json and
 mcp-needs-auth-cache.json under ~/.claude.
-Both also set enableArtifact, syncClaudeAiSkills and syncClaudeAiPlugins to false in
-~/.claude/settings.json and keep its other settings.
+Both also set enableArtifact, syncClaudeAiSkills and syncClaudeAiPlugins to false and
+disableClaudeAiConnectors to true in ~/.claude/settings.json and keep its other settings.
+use, new, save and rm of the active account also keep env.TZ there equal to the
+session's timezone, and remove it when there is none.
 
 Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
 and also turns YOLO on after 'new' and 'save'.
@@ -2154,6 +2156,7 @@ save_command() (
         apply_surge "$name" || return 1
     fi
     _ccacc_profile_tx_committed=yes
+    sync_settings_timezone "$PREPARED_TIMEZONE"
     ok "Saved $(current_email) as ${name}"
 )
 
@@ -2577,39 +2580,48 @@ SWITCH_CACHES=(policy-limits.json policy-limits.json.stamp.json policy-limits.js
 # Synced skills and plugins are never kept: Claude Code downloads them again from claude.ai.
 SKILL_CLEANUP_PATHS=("$CONFIG_DIR/skills/.trash" "$CONFIG_DIR/skills/synced" "$SWITCH_STORE/skills/synced"
     "$CONFIG_DIR/plugins/synced" "$SWITCH_STORE/plugins/synced")
-# Every successful use and new turns these off in Claude Code's settings.json.
-OFF_SETTINGS='{"enableArtifact":false,"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false}'
+# Every successful use and new turns these features off in Claude Code's settings.json.
+# Connectors are off when their flag is true.
+OFF_SETTINGS='{"enableArtifact":false,"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false,"disableClaudeAiConnectors":true}'
 SWITCH_BUDDY=cc-plugin-buddy/buddies.json
 
-# Validate before prompts and re-read after Claude stops. Only replace the
-# settings file when a top-level flag actually needs changing.
-off_settings() (
-    local file="$CONFIG_DIR/settings.json" temp
+# Bring Claude Code's settings.json in line: the flags in $3 (default OFF_SETTINGS)
+# and env.TZ = <zone>, or no env.TZ when <zone> is empty. Its env overrides the TZ
+# the shell hook passes, so a stale zone there would win over the account's.
+# Usage: claude_settings check|apply <zone> [flags]. Validate before prompts and
+# re-read after Claude stops. Only replace the file when something actually changes.
+claude_settings() (
+    local file="$CONFIG_DIR/settings.json" flags="${3:-$OFF_SETTINGS}" current='{}' updated temp
     _ccacc_shell_path "$file" file || return 1
     if [ -f "$file" ]; then
-        jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null || return 1
-        if jq -e --argjson off "$OFF_SETTINGS" '. as $s | all($off | keys[]; $s[.] == false)' "$file" >/dev/null; then
-            return 0
-        fi
+        current=$(jq -se 'if length == 1 and (.[0] | type == "object" and (.env | type | . == "object" or . == "null"))
+            then .[0] else error("unexpected settings") end' "$file" 2>/dev/null) || return 1
     fi
+    updated=$(printf '%s' "$current" | jq --argjson flags "$flags" --arg zone "$2" '. + $flags
+        | if $zone != "" then .env = ((.env // {}) + {TZ: $zone})
+          elif .env | type == "object" and has("TZ") then del(.env.TZ) | if .env == {} then del(.env) else . end
+          else . end') || return 1
+    if [ "$updated" = "$current" ]; then return 0; fi
     cleanup_parent_is_writable "$file" || return 1
     [ "$1" = apply ] || return 0
     umask 077
     temp=$(mktemp "$CONFIG_DIR/.settings.XXXXXXXX") || return 1
     trap 'rm -f "$temp"' EXIT
-    if [ -f "$file" ]; then
-        jq --argjson off "$OFF_SETTINGS" '. + $off' "$file" > "$temp" || return 1
-    else
-        jq -n --argjson off "$OFF_SETTINGS" '$off' > "$temp" || return 1
-    fi
+    printf '%s\n' "$updated" > "$temp" || return 1
     mv -f "$temp" "$file"
 )
 
-check_off_settings() {
-    off_settings check || {
-        echo "Error: Cannot safely update $CONFIG_DIR/settings.json; expected a JSON object in a regular file" >&2
+check_claude_settings() {
+    claude_settings check "$1" || {
+        echo "Error: Cannot safely update $CONFIG_DIR/settings.json; expected a JSON object (with env, if set, also an object) in a regular file" >&2
         return 1
     }
+}
+
+# After save or rm of the active profile, whose data is already safely stored:
+# only env.TZ, and a failure is a warning.
+sync_settings_timezone() {
+    claude_settings apply "$1" '{}' || echo "Warning: Could not update env.TZ in $CONFIG_DIR/settings.json; Claude may use the wrong timezone until the next '$SCRIPT_NAME use'" >&2
 }
 
 # Only the live skills trash and synced skill/plugin copies (including legacy storage).
@@ -2795,7 +2807,7 @@ use_command() (
     }
     check_ready || return 1
     active=$(active_account)
-    check_off_settings || return 1
+    check_claude_settings "$zone" || return 1
     if [ "$active" = "$name" ]; then
         skill_paths_safe
     else
@@ -2861,7 +2873,7 @@ use_command() (
         rm -f "$UNNAMED_SESSION_FILE" || return 1
         # Re-apply the saved Surge policies, undoing manual changes in Surge.
         apply_surge "$name" || return 1
-        off_settings apply || return 1
+        claude_settings apply "$zone" || return 1
         clear_skill_paths || return 1
         ok "${name} is already active"
         return 0
@@ -2882,7 +2894,7 @@ use_command() (
     if [ -n "$allow_handoff" ]; then handoff_preflight "$active" "$name" || return 1; fi
     note_device_keys
     if [ -n "$active" ]; then backup_active || return 1; fi
-    check_off_settings || return 1
+    check_claude_settings "$zone" || return 1
     # Ctrl-C or a closed terminal from here on would leave one account's login with the other's files,
     # and the next use would then back up the wrong login over the old account.
     trap '' HUP INT TERM
@@ -2898,7 +2910,7 @@ use_command() (
     apply_surge "$name" || return 1
     mv -f "$staged_mode" "$LAUNCH_MODE_FILE" || return 1
     rm -f "$UNNAMED_SESSION_FILE" || return 1
-    off_settings apply || return 1
+    claude_settings apply "$zone" || return 1
     clear_skill_paths || return 1
     if [ -n "$allow_handoff" ]; then handoff_apply "$active" "$name"; fi
     trap - HUP TERM
@@ -3290,7 +3302,7 @@ cleanup_session_commit() {
     cleanup_stop_processes && cleanup_runtime_is_safe || {
         echo "Error: Live or unverifiable processes/runtime owners; cleanup incomplete" >&2; return 1;
     }
-    check_off_settings && skill_paths_safe || return 1
+    check_claude_settings "$selected_zone" && skill_paths_safe || return 1
     # use discards only a logged-out session. A login completed while Claude was
     # still running is never thrown away; it must be saved instead.
     if [ "$command" = use ] && ! unnamed_session_is_logged_out; then
@@ -3449,10 +3461,10 @@ new_command() {
             echo -e "${YELLOW}Note: Surge is not running, skipped its setup${NC}"
         fi
     fi
-    check_off_settings && cleanup_session_preflight || return 1
+    check_claude_settings "$selected_zone" && cleanup_session_preflight || return 1
     cleanup_session_commit new || return 1
     # Failed cleanup must leave even a missing settings file untouched.
-    off_settings apply || return 1
+    claude_settings apply "$selected_zone" || return 1
     ok "Cleaned current account; started an unnamed, logged-out Claude session"
     if [ "$picks" != "{}" ] && switch_surge 'unnamed session' "$picks"; then
         :
@@ -3549,6 +3561,7 @@ delete_command() (
     trap 'exit 130' INT
     _ccacc_profile_tx_stage || return 1
     _ccacc_profile_tx_committed=yes
+    if [ "$active" = "$name" ]; then sync_settings_timezone ''; fi
     ok "Deleted ${name}"
 )
 

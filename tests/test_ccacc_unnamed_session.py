@@ -17,7 +17,10 @@ os.environ["CCACC_NO_WEEKLY_RESET"] = "1"
 # list/current/use refresh the latest Release from GitHub; fixtures forbid the network.
 os.environ["CCACC_NO_UPDATE_CHECK"] = "1"
 # What use and new write into ~/.claude/settings.json: artifacts, skill and plugin sync off.
-SETTINGS_OFF = {"enableArtifact": False, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False}
+SETTINGS_OFF = {"enableArtifact": False, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False,
+                "disableClaudeAiConnectors": True}
+# After use of a profile saved with UTC, which also writes env.TZ.
+SETTINGS_UTC = {**SETTINGS_OFF, "env": {"TZ": "UTC"}}
 
 
 class UnnamedSessionTests(unittest.TestCase):
@@ -1496,7 +1499,7 @@ main new
         self.assertEqual(json.loads((root / "cc-plugin-buddy/buddies.json").read_text()),
                          {key: {name: key + name} for key in ("accounts", "hints")})
         self.assertEqual(json.loads((root / "settings.json").read_text()),
-                         {"shared": {"keep": True}, **SETTINGS_OFF})
+                         {"shared": {"keep": True}, **SETTINGS_UTC})
 
     def test_use_mixed_sync_roundtrip(self):
         self.switch_profiles()
@@ -1563,37 +1566,94 @@ main new
         settings = self.home / ".claude/settings.json"
         settings.unlink()
         self.run_body("main use other --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
-        settings.write_text('{"syncClaudeAiSkills":false, "keep":[1], "syncClaudeAiPlugins":false, "enableArtifact":false}')
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_UTC)
+        settings.write_text('{"syncClaudeAiSkills":false, "keep":[1], "syncClaudeAiPlugins":false, "enableArtifact":false,'
+                            ' "disableClaudeAiConnectors":true, "env":{"TZ":"UTC"}}')
         before = settings.stat()
-        self.run_body("main use kept --no-yolo && main new")
+        self.run_body("main use kept --no-yolo && main use other --no-yolo")
         self.assertEqual(settings.stat().st_ino, before.st_ino)
         self.assertEqual(settings.stat().st_mtime_ns, before.st_mtime_ns)
         settings.write_text('{"syncClaudeAiSkills":"false"}')
         self.run_body("main use kept --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_UTC)
         # Some flags already off: only the missing ones are added.
         settings.write_text('{"syncClaudeAiSkills":false, "keep":1}')
         self.run_body("main use other --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), {"keep": 1, **SETTINGS_OFF})
+        self.assertEqual(json.loads(settings.read_text()), {"keep": 1, **SETTINGS_UTC})
         # The two sync flags off from an older ccacc: enableArtifact still changes.
         settings.write_text('{"syncClaudeAiSkills":false, "syncClaudeAiPlugins":false, "enableArtifact":true}')
         self.run_body("main use kept --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_UTC)
+        # Connectors are off only when their flag is true: missing (1.3.11) or false still changes.
+        for connectors in ({}, {"disableClaudeAiConnectors": False}):
+            with self.subTest(connectors=connectors):
+                old = {key: value for key, value in SETTINGS_OFF.items() if key != "disableClaudeAiConnectors"}
+                settings.write_text(json.dumps({**old, **connectors}))
+                self.run_body("main use kept --no-yolo")
+                self.assertEqual(json.loads(settings.read_text()), SETTINGS_UTC)
 
     def test_use_active_account_turns_settings_off(self):
         self.switch_profiles()
         settings = self.home / ".claude/settings.json"
         settings.write_text('{"enableArtifact":true, "keep":{"a":[1]}, "syncClaudeAiSkills":true}')
         self.run_body("main use kept --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), {"keep": {"a": [1]}, **SETTINGS_OFF})
+        self.assertEqual(json.loads(settings.read_text()), {"keep": {"a": [1]}, **SETTINGS_UTC})
         before = settings.stat()
         self.run_body("main use kept --no-yolo")
         self.assertEqual((settings.stat().st_ino, settings.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
         settings.unlink()
         self.run_body("main use kept --no-yolo")
-        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_UTC)
         self.assertNotIn("stop", self.operations())
+
+    def settings_env(self):
+        return json.loads((self.home / ".claude/settings.json").read_text()).get("env")
+
+    def test_env_timezone_follows_use_and_new(self):
+        self.switch_profiles()
+        (self.accounts / ".timezones/other").write_text("Asia/Tokyo\n")
+        settings = self.home / ".claude/settings.json"
+        settings.write_text('{"env":{"KEEP":"1","TZ":"Europe/Paris"}}')
+        self.run_body("main use kept --no-yolo")
+        self.assertEqual(self.settings_env(), {"KEEP": "1", "TZ": "UTC"})
+        self.run_body("main use other --no-yolo")
+        self.assertEqual(self.settings_env(), {"KEEP": "1", "TZ": "Asia/Tokyo"})
+        self.run_body("main new", stdin=self.new_input("8\nEurope/Paris\n"))
+        self.assertEqual(self.settings_env(), {"KEEP": "1", "TZ": "Europe/Paris"})
+        # The default session has no zone; other variables stay.
+        self.run_body("main new", stdin=self.new_input())
+        self.assertEqual(self.settings_env(), {"KEEP": "1"})
+        self.run_body("main use kept --no-yolo")
+        settings.write_text(json.dumps(SETTINGS_UTC))
+        self.run_body("main new", stdin=self.new_input())
+        self.assertEqual(json.loads(settings.read_text()), SETTINGS_OFF)
+
+    def test_env_timezone_follows_save_and_rm_of_the_active_profile_only(self):
+        self.switch_profiles()
+        settings = self.home / ".claude/settings.json"
+        settings.write_text('{"enableArtifact":true,"env":{"KEEP":"1","TZ":"UTC"}}')
+        self.run_body("main save kept --timezone Asia/Tokyo")
+        # Only the zone: save leaves the flags alone.
+        self.assertEqual(json.loads(settings.read_text()),
+                         {"enableArtifact": True, "env": {"KEEP": "1", "TZ": "Asia/Tokyo"}})
+        self.run_body("main rm other", stdin="y")
+        self.assertEqual(self.settings_env(), {"KEEP": "1", "TZ": "Asia/Tokyo"})
+        self.run_body("main rm kept", stdin="n", success=False)
+        self.assertEqual(self.settings_env(), {"KEEP": "1", "TZ": "Asia/Tokyo"})
+        self.run_body("main rm kept", stdin="y")
+        self.assertEqual(json.loads(settings.read_text()), {"enableArtifact": True, "env": {"KEEP": "1"}})
+
+    def test_save_and_rm_only_warn_when_settings_cannot_be_updated(self):
+        self.switch_profiles()
+        settings = self.home / ".claude/settings.json"
+        settings.write_text("{broken")
+        result = self.run_body("main save kept --timezone Asia/Tokyo")
+        self.assertIn("Warning: Could not update env.TZ", result.stderr)
+        self.assertEqual((self.accounts / ".timezones/kept").read_text(), "Asia/Tokyo\n")
+        result = self.run_body("main rm kept", stdin="y")
+        self.assertIn("Warning: Could not update env.TZ", result.stderr)
+        self.assertFalse((self.accounts / "kept.json").exists())
+        self.assertEqual(settings.read_text(), "{broken")
 
     def test_skill_sync_invalid_settings_and_links_block_before_stop(self):
         self.switch_profiles()
@@ -1601,7 +1661,7 @@ main new
         legacy = self.accounts / ".switch-data/skills/synced"
         legacy.mkdir(parents=True)
         (legacy / "item").write_text("keep")
-        for content in ("", "[]", "{} {}", "{broken", None):
+        for content in ("", "[]", "{} {}", "{broken", '{"env":[]}', '{"env":"TZ"}', None):
             if content is None:
                 settings.unlink()
                 settings.symlink_to(self.config)
@@ -1669,7 +1729,7 @@ main new
         self.assertFalse(skills.exists())
         self.assertFalse((skills.parent / ".trash").exists())
         self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text()),
-                         {"shared": {"keep": True}, **SETTINGS_OFF})
+                         {"shared": {"keep": True}, **SETTINGS_UTC})
         self.assertFalse((self.accounts / ".switch-data").exists())
         legacy = self.accounts / ".switch-data/skills/synced"
         legacy.mkdir(parents=True)

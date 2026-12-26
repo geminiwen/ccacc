@@ -1606,6 +1606,37 @@ main new
         self.assertEqual(json.loads(settings.read_text()), SETTINGS_UTC)
         self.assertNotIn("stop", self.operations())
 
+    def test_use_trusts_the_home_folder_and_new_does_not(self):
+        self.switch_profiles()
+        home = str(self.home.resolve())
+        self.run_body("main use other --no-yolo")
+        config = json.loads(self.config.read_text())
+        self.assertEqual(config["projects"], {"old": {}, home: {"hasTrustDialogAccepted": True}})
+        self.assertEqual(config["oauthAccount"]["accountUuid"], "other")
+        # The active account again: other fields of the entry stay, false becomes true.
+        config["projects"][home] = {"hasTrustDialogAccepted": False, "allowedTools": ["x"]}
+        self.config.write_text(json.dumps(config))
+        self.run_body("main use other --no-yolo")
+        config["projects"][home]["hasTrustDialogAccepted"] = True
+        self.assertEqual(json.loads(self.config.read_text()), config)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        before = self.config.stat()
+        self.run_body("main use other --no-yolo")
+        self.assertEqual((self.config.stat().st_ino, self.config.stat().st_mtime_ns),
+                         (before.st_ino, before.st_mtime_ns))
+        self.run_body("main new", stdin=self.new_input())
+        projects = json.loads(self.config.read_text()).get("projects") or {}
+        self.assertNotIn("hasTrustDialogAccepted", projects.get(home, {}))
+
+    def test_use_only_warns_when_the_home_folder_cannot_be_trusted(self):
+        self.switch_profiles()
+        config = json.loads(self.config.read_text())
+        config["projects"] = []
+        self.config.write_text(json.dumps(config))
+        result = self.run_body("main use kept --no-yolo")
+        self.assertIn("Warning: Could not mark the home folder as trusted", result.stderr)
+        self.assertEqual(json.loads(self.config.read_text()), config)
+
     def settings_env(self):
         return json.loads((self.home / ".claude/settings.json").read_text()).get("env")
 

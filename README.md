@@ -474,6 +474,13 @@ ccacc preserves other settings, creates the file if missing and skips writing if
 nothing changes. A symlink or invalid JSON object blocks the operation.
 The same file's `env.TZ` follows the session timezone, see [below](#timezones-and-launches).
 
+Every successful `use` (including selecting the active profile again) also sets
+`hasTrustDialogAccepted` to `true` for your home folder under `projects` in
+`~/.claude.json`, because Claude Code does not record the answer of its own trust dialog
+there. Claude Code then treats the folders below your home as trusted too, so it no
+longer asks before opening one of them. Everything else in the file is kept; if it
+cannot be updated, `use` only warns. `new` does not do this.
+
 Every actual `use` switch clears `policy-limits.json`, its `.stamp.json` and
 `.signature.json` files, `remote-settings.json`, its `.signature.json` and
 `.synced-at` files, `cache/model-catalog`, `cache/my-closed-issues.json` and

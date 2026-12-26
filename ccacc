@@ -196,6 +196,8 @@ Both also set enableArtifact, syncClaudeAiSkills and syncClaudeAiPlugins to fals
 disableClaudeAiConnectors to true in ~/.claude/settings.json and keep its other settings.
 use, new, save and rm of the active account also keep env.TZ there equal to the
 session's timezone, and remove it when there is none.
+use also marks your home folder as trusted (hasTrustDialogAccepted) in ~/.claude.json;
+Claude Code then trusts the folders below it too. new does not.
 
 Settings: ~/.ccacc/settings.json, e.g. {"alwaysYOLO": true} skips the YOLO question
 and also turns YOLO on after 'new' and 'save'.
@@ -2624,6 +2626,29 @@ sync_settings_timezone() {
     claude_settings apply "$1" '{}' || echo "Warning: Could not update env.TZ in $CONFIG_DIR/settings.json; Claude may use the wrong timezone until the next '$SCRIPT_NAME use'" >&2
 }
 
+# Trust the home folder in ~/.claude.json: Claude Code never records the answer of its
+# own trust dialog there. Only use does this, after the account's projects are loaded.
+# Replaced atomically, since Claude may be running when the active account is selected.
+trust_home() (
+    local home updated temp
+    home=$(cd "$HOME" && pwd -P) || return 1
+    _ccacc_shell_path "$CLAUDE_JSON" file && [ -f "$CLAUDE_JSON" ] || return 1
+    if jq -e --arg home "$home" '.projects[$home].hasTrustDialogAccepted == true' "$CLAUDE_JSON" >/dev/null 2>&1; then
+        return 0
+    fi
+    updated=$(jq --arg home "$home" '.projects[$home].hasTrustDialogAccepted = true' "$CLAUDE_JSON" 2>/dev/null) &&
+        [ -n "$updated" ] || return 1
+    umask 077
+    temp=$(mktemp "$CLAUDE_JSON.XXXXXXXX") || return 1
+    trap 'rm -f "$temp"' EXIT
+    printf '%s\n' "$updated" > "$temp" && mv -f "$temp" "$CLAUDE_JSON"
+)
+
+# The account is already in place, so a failure is only a warning.
+trust_home_or_warn() {
+    trust_home || echo "Warning: Could not mark the home folder as trusted in $CLAUDE_JSON" >&2
+}
+
 # Only the live skills trash and synced skill/plugin copies (including legacy storage).
 skill_paths_safe() {
     local path found
@@ -2874,6 +2899,7 @@ use_command() (
         # Re-apply the saved Surge policies, undoing manual changes in Surge.
         apply_surge "$name" || return 1
         claude_settings apply "$zone" || return 1
+        trust_home_or_warn
         clear_skill_paths || return 1
         ok "${name} is already active"
         return 0
@@ -2911,6 +2937,7 @@ use_command() (
     mv -f "$staged_mode" "$LAUNCH_MODE_FILE" || return 1
     rm -f "$UNNAMED_SESSION_FILE" || return 1
     claude_settings apply "$zone" || return 1
+    trust_home_or_warn
     clear_skill_paths || return 1
     if [ -n "$allow_handoff" ]; then handoff_apply "$active" "$name"; fi
     trap - HUP TERM

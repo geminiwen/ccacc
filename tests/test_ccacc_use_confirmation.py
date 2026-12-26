@@ -529,14 +529,18 @@ main use tokyo --no-yolo
                 self.assertEqual(self.operations(), [])
 
     def test_same_active_skips_backup_and_restore_but_selects_yolo_and_reapplies_surge(self):
-        before = {p: p.read_bytes() for p in (self.credentials, self.home / ".claude.json",
+        before = {p: p.read_bytes() for p in (self.credentials,
                   self.accounts / "sydney.json", self.accounts / "sydney.credentials")}
+        config = json.loads((self.home / ".claude.json").read_text())
         result = self.run_body("main use sydney --yolo")
         self.assertNotIn("Confirm outgoing backup", result.stderr)
         self.assertNotIn("Backed up ", result.stderr)
         self.assertEqual({p: p.read_bytes() for p in before}, before)
-        # The second stage is the settings.json update.
-        self.assertEqual(self.operations(), ["stage", "surge", "stage"])
+        # Only the home folder's trust is added.
+        config.setdefault("projects", {}).setdefault(str(self.home.resolve()), {})["hasTrustDialogAccepted"] = True
+        self.assertEqual(json.loads((self.home / ".claude.json").read_text()), config)
+        # The later stages are the settings.json and ~/.claude.json updates.
+        self.assertEqual(self.operations(), ["stage", "surge", "stage", "stage"])
         self.assertTrue(json.loads((self.accounts / ".launch-mode").read_text())["yolo"])
 
 

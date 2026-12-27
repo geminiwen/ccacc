@@ -1978,6 +1978,13 @@ main new
                 self.assertNotIn("replBridgePlaceholders", json.loads(self.config.read_text()))
                 self.assertFalse([line for line in self.operations() if line.startswith("kill")])
 
+    def test_new_accepts_nobody_processes_with_negative_uid(self):
+        # Real macOS output: uid of nobody is printed as -2.
+        result = self.run_body(
+            "ps() { printf '  858    -2 /usr/sbin/distno /usr/sbin/distnoted agent\\n'; }; main new",
+            process_mocks=False)
+        self.assertIn("Cleaned current account", result.stdout)
+
     def test_new_explains_claude_desktop_and_browser_helper_blockers(self):
         self.run_body("main new")
         for executable in ("/Applications/Claude.app/Contents/MacOS/Claude",

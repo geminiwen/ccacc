@@ -3033,7 +3033,8 @@ cleanup_runtime_is_safe() {
     processes=$(ps -ax -o pid=,uid=,comm=,args= 2>/dev/null) && [ -n "$processes" ] || return 1
     status=0
     printf '%s\n' "$processes" | LC_ALL=C awk -v uid="$current_uid" '
-        NF < 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ { invalid = 1; next }
+        # ps prints the uid of nobody as -2.
+        NF < 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^-?[0-9]+$/ { invalid = 1; next }
         $2 != uid && $2 != 0 { next }
         {
             command = $3; sub(/^.*\//, "", command)

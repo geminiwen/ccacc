@@ -1605,6 +1605,63 @@ apply_surge() {
     switch_surge "$name" "$(cat "$surge_file")" || return 0
 }
 
+# Names of other macOS users running Claude Code or Claude.app, one per line.
+other_claude_users() {
+    local processes current_uid uid
+    current_uid=$(id -u) || return 1
+    processes=$(ps -axo pid=,uid=,comm=) && [ -n "$processes" ] || return 1
+    for uid in $(printf '%s\n' "$processes" | LC_ALL=C awk -v uid="$current_uid" '
+        $2 != uid && $2 != 0 && ($3 == "claude" || $0 ~ /\/claude$/ ||
+            $0 ~ /\/\.local\/share\/claude\/versions\/[0-9][^\/[:space:]]*$/ ||
+            $0 ~ /\/Claude[.]app\/Contents\/MacOS\/Claude$/) { print $2 }' | sort -u); do
+        id -un "$uid" 2>/dev/null || printf '%s\n' "$uid"
+    done
+}
+
+# Surge is shared by every macOS user, so switching it can move another user's
+# running Claude to another exit. Ask only when someone else runs Claude and
+# <picks> would really change a policy. Fails, with nothing switched, on No or
+# when it cannot ask (no terminal, or <no_ask> set).
+confirm_shared_surge() {
+    local picks="$1" no_ask="${2:-}" others groups current changes answer=''
+    find_surge || return 0
+    others=$(other_claude_users) || others='unknown (could not list processes)'
+    [ -n "$others" ] || return 0
+    # Surge not running: switch_surge only warns.
+    groups=$(surge_groups) || return 0
+    current=$("$SURGE_CLI" --raw environment 2>/dev/null | jq -ce '.environment.ProxyGroupSelection // {}') || current='{}'
+    changes=$(printf '%s' "$picks" | jq -r --argjson groups "$groups" --argjson current "$current" '
+        [to_entries[] | .key as $g | .value as $p
+            | select(($groups[$g] // []) | any(. == $p)) | select($current[$g] != $p)
+            | "\($g): \($current[$g] // "-") → \($p)"] | join(", ")') || return 1
+    [ -n "$changes" ] || return 0
+    echo "Claude is also running for another macOS user: $(printf '%s' "$others" | tr '\n' ' '| sed 's/ $//'). Surge is shared, so their route may change too." >&2
+    if [ -n "$no_ask" ] || [ ! -t 0 ] || [ ! -t 2 ]; then
+        echo "Error: Switching Surge ($changes) needs confirmation; run this in a terminal without --close-claude, or quit their Claude first" >&2
+        return 1
+    fi
+    printf 'Switch Surge (%s)? (y/N) ' "$changes" >&2
+    read_tty_answer || answer=''
+    case "$answer" in y|Y|[yY][eE][sS]) return 0 ;; esac
+    return 1
+}
+
+# The same question for an account's saved policies.
+confirm_account_surge() {
+    [ -f "$ACCOUNTS_DIR/$1.surge" ] || return 0
+    confirm_shared_surge "$(cat "$ACCOUNTS_DIR/$1.surge")" "${2:-}"
+}
+
+# After picking policies in save or surge: they are saved already, so No only
+# leaves Surge as it is.
+apply_picked_surge() {
+    if confirm_account_surge "$1"; then
+        apply_surge "$1"
+    else
+        echo "Surge not switched; '$SCRIPT_NAME use $1' applies the saved policies later" >&2
+    fi
+}
+
 # Retained profile transactions are unresolved recovery, never ordinary backups.
 profile_recovery_path() {
     local path
@@ -2155,7 +2212,7 @@ save_command() (
     rm -f "$LEGACY_PENDING_TIMEZONE_FILE" "$UNNAMED_SESSION_FILE" || return 1
     if [ ! -f "$ACCOUNTS_DIR/${name}.surge" ]; then
         setup_surge "$name" || return 1
-        apply_surge "$name" || return 1
+        apply_picked_surge "$name" || return 1
     fi
     _ccacc_profile_tx_committed=yes
     sync_settings_timezone "$PREPARED_TIMEZONE"
@@ -2872,6 +2929,9 @@ use_command() (
         echo "Error: Encrypted login backups from an older ccacc need the old master password once; run '$SCRIPT_NAME use $name' in a terminal first; account unchanged" >&2
         return 1
     fi
+    # Before anything is staged or closed: No cancels the whole switch, so the
+    # account never runs on another account's route.
+    confirm_account_surge "$name" "$close_claude" || { echo "Cancelled; nothing changed." >&2; return 1; }
     # Validate and stage this session record before migration or process/account
     # mutations. A failed selection leaves the previous launch mode untouched.
     _ccacc_shell_path "$LAUNCH_MODE_FILE" file && cleanup_file_is_writable "$LAUNCH_MODE_FILE" || {
@@ -2965,14 +3025,18 @@ cleanup_stop_processes() {
     stop_claude --guard-ancestors
 }
 
+# Other macOS users have their own home and keychain, so their processes never
+# own this account's state. Root still counts: sudo claude can use this home.
 cleanup_runtime_is_safe() {
-    local processes status pids pid
-    processes=$(ps -ax -o pid=,comm=,args= 2>/dev/null) && [ -n "$processes" ] || return 1
+    local processes status pids pid current_uid
+    current_uid=$(id -u) || return 1
+    processes=$(ps -ax -o pid=,uid=,comm=,args= 2>/dev/null) && [ -n "$processes" ] || return 1
     status=0
-    printf '%s\n' "$processes" | LC_ALL=C awk '
-        NF < 2 || $1 !~ /^[0-9]+$/ { invalid = 1 }
+    printf '%s\n' "$processes" | LC_ALL=C awk -v uid="$current_uid" '
+        NF < 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ { invalid = 1; next }
+        $2 != uid && $2 != 0 { next }
         {
-            command = $2; sub(/^.*\//, "", command)
+            command = $3; sub(/^.*\//, "", command)
             desktop_path = ($0 ~ /\/Claude[.]app\//)
             if (desktop_path) desktop = 1
             if (command == "claude" || command == "Claude" || command ~ /^claude-(daemon|bridge|background)$/ ||
@@ -2993,7 +3057,7 @@ cleanup_runtime_is_safe() {
             | if type == "number" and . > 0 and floor == . then . else error("unverifiable bridge PID") end' "$CLAUDE_JSON") || return 1
         for pid in $pids; do
             # A successful full snapshot must prove each recorded owner absent.
-            if printf '%s\n' "$processes" | LC_ALL=C awk -v pid="$pid" '$1 == pid { found = 1 } END { exit !found }'; then return 1; fi
+            if printf '%s\n' "$processes" | LC_ALL=C awk -v pid="$pid" -v uid="$current_uid" '$1 == pid && ($2 == uid || $2 == 0) { found = 1 } END { exit !found }'; then return 1; fi
         done
     fi
 }
@@ -3484,6 +3548,7 @@ new_command() {
     if find_surge; then
         if groups=$(surge_groups) && [ "$groups" != "{}" ]; then
             pick_surge 'unnamed session' 'Enter to keep the current route' || return 1
+            confirm_shared_surge "$picks" || { echo "Cancelled; nothing changed." >&2; return 1; }
         else
             echo -e "${YELLOW}Note: Surge is not running, skipped its setup${NC}"
         fi
@@ -3539,7 +3604,7 @@ surge_command() {
     fi
     setup_surge "$name" || return 1
     if [ "$(active_account)" = "$name" ]; then
-        apply_surge "$name" || return 1
+        apply_picked_surge "$name" || return 1
     fi
 }
 

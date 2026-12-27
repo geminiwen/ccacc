@@ -253,6 +253,8 @@ Switching stops Claude Code processes owned by the current user, including
 those using other config directories; it leaves those other directories' credentials
 and files unchanged. Fully quit Claude.app and its browser-extension helpers
 before cleanup; ccacc warns and refuses cleanup while those owners remain live.
+Claude Code and Claude.app running under another macOS user are never closed and
+do not block cleanup; each macOS user installs ccacc and keeps accounts separately.
 
 ## Settings
 
@@ -542,6 +544,12 @@ cleanup has succeeded; Enter keeps the current Surge route. These picks are not
 saved, so `save` asks separately: it can record policies for the account, and
 `use` applies saved choices (also when the account is already active, undoing
 manual changes in Surge).
+Surge is shared by every macOS user on the computer. When another macOS user is
+running Claude Code or Claude.app and the switch would change a Surge policy, ccacc
+shows the change and asks first, `(y/N)`; otherwise it does not ask. For `use` and
+`new`, No cancels with nothing changed; for `save` and `surge`, No keeps the saved
+choices but leaves Surge as it is. Without a terminal, or with `use --close-claude`,
+No is assumed.
 `ccacc surge <name>` re-picks an account's policies, with its saved choices
 pre-selected, and applies them at once when that account is active. Picking needs
 Surge running; `ccacc help` lists the command whenever Surge is installed.

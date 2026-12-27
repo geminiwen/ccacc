@@ -54,6 +54,7 @@ load_account() { :; }
 stash_paths() { :; }
 unstash_paths() { :; }
 apply_surge() { :; }
+confirm_account_surge() { :; }
 '''
         code += extra + "\nmain use " + shlex.quote(target)
         stdout_path = self.fixture.fixture / "selection.stdout"

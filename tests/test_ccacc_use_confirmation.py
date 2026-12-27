@@ -27,6 +27,7 @@ stop_claude() { printf 'stop\n' >> "$OPS"; }
 confirm_close_claude() { :; }
 note_device_keys() { :; }
 apply_surge() { printf 'surge\n' >> "$OPS"; }
+confirm_account_surge() { :; }
 mktemp() { printf 'stage\n' >> "$OPS"; command mktemp "$@"; }
 '''
 

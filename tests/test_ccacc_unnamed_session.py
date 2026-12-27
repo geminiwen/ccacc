@@ -76,7 +76,7 @@ new_identity() { printf '{"userID":"new-fixture-id","anonymousId":"new-anonymous
                               if not line.startswith(("setup_surge()", "apply_surge()", "find_surge()")))
             mocks += '\nSURGE_APP="$HOME/NoSurge.app"\n'
         if process_mocks:
-            mocks += "\ncleanup_stop_processes() { stop_claude; }\ncleanup_runtime_is_safe() { :; }\n"
+            mocks += "\ncleanup_stop_processes() { stop_claude; }\ncleanup_runtime_is_safe() { :; }\nother_claude_users() { :; }\n"
         return mocks
 
     def run_pty(self, body, prompt=None, answer=None):
@@ -1944,7 +1944,8 @@ main new
         runtime = self.home / ".claude/sessions"
         runtime.mkdir()
         (runtime / "keep").write_text("runtime fixture")
-        for process_body in ("return 1", "printf '321 /bin/claude claude\\n'",
+        for process_body in ("return 1", "printf '321 %s /bin/claude claude\\n' \"$(id -u)\"",
+                             "printf '321 0 /bin/claude claude\\n'",
                              "printf 'not-a-valid-process-list\\n'"):
             before = self.snapshot()
             self.run_body(f"claude_process_ids() {{ :; }}; ps() {{ {process_body}; }}; main new", success=False, process_mocks=False)
@@ -1955,9 +1956,27 @@ main new
         config["replBridgePlaceholders"] = {"session_fixture": {"pid": 321}}
         self.config.write_text(json.dumps(config))
         before = self.snapshot()
-        self.run_body("claude_process_ids() { :; }; ps() { printf '321 /bin/other other\\n'; }; main new",
+        self.run_body("claude_process_ids() { :; }; ps() { printf '321 %s /bin/other other\\n' \"$(id -u)\"; }; main new",
                       success=False, process_mocks=False)
         self.assertEqual(self.snapshot(), before)
+
+    def test_new_ignores_claude_owned_by_another_macos_user(self):
+        self.run_body("main new")
+        for executable in ("/Users/other/.local/bin/claude claude",
+                           "/Applications/Claude.app/Contents/MacOS/Claude",
+                           "/bin/node node /Users/other/.claude/daemon/run.js"):
+            with self.subTest(executable=executable):
+                # The recorded bridge PID was reused by the other user's process.
+                config = json.loads(self.config.read_text())
+                config["replBridgePlaceholders"] = {"session_fixture": {"pid": 321}}
+                self.config.write_text(json.dumps(config))
+                result = self.run_body(
+                    "ps() { printf '321 %s " + executable + "\\n' \"$(($(id -u) + 1))\"; }\n"
+                    'kill() { printf "kill %s\\n" "$*" >> "$SESSION_OPERATIONS"; }\nmain new',
+                    process_mocks=False)
+                self.assertNotIn("Claude.app", result.stderr)
+                self.assertNotIn("replBridgePlaceholders", json.loads(self.config.read_text()))
+                self.assertFalse([line for line in self.operations() if line.startswith("kill")])
 
     def test_new_explains_claude_desktop_and_browser_helper_blockers(self):
         self.run_body("main new")
@@ -1966,7 +1985,7 @@ main new
             with self.subTest(executable=executable):
                 before = self.snapshot()
                 result = self.run_body(
-                    "ps() { printf '321 " + executable + "\\n'; }; main new",
+                    "ps() { printf '321 %s " + executable + "\\n' \"$(id -u)\"; }; main new",
                     success=False, process_mocks=False)
                 self.assertIn("using Claude.app alongside ccacc is not recommended", result.stderr)
                 self.assertIn("Fully quit Claude.app and any browser running its extension", result.stderr)
@@ -1981,7 +2000,7 @@ main new
         self.config.write_text(json.dumps(config))
         self.fixture.env["LC_ALL"] = "en_US.UTF-8"
         result = self.run_body(r'''
-ps() { printf '321 /bin/other other\377\n'; }
+ps() { printf '321 %s /bin/other other\377\n' "$(id -u)"; }
 main new
 ''', process_mocks=False)
         self.assertNotIn("towc", result.stderr)
@@ -1998,7 +2017,7 @@ main new
                 self.config.write_text(json.dumps(config))
                 before = self.snapshot()
                 result = self.run_body(
-                    "ps() { printf '321 " + command + r" other\377\n'; }; main new",
+                    "ps() { printf '321 %s " + command + r""" other\377\n' "$(id -u)"; }; main new""",
                     success=False, process_mocks=False)
                 self.assertIn("Live or unverifiable", result.stderr)
                 self.assertNotIn("towc", result.stderr)
@@ -2090,6 +2109,76 @@ esac
 
     def surge_sets(self):
         return [line for line in self.operations() if line.startswith("surge-set")]
+
+    OTHER_USER = "other_claude_users() { printf 'fixture-user\\n'; }\n"
+    SURGE_QUESTION = "Switch Surge (Claude: US1 → JP 1)? (y/N) "
+
+    def surge_account(self, policy="JP 1"):
+        self.saved_active()
+        self.fake_surge()
+        (self.accounts / "kept.surge").write_text(json.dumps({"Claude": policy}))
+
+    def test_use_asks_before_switching_surge_under_another_users_claude(self):
+        self.surge_account()
+        body = self.OTHER_USER + "main use kept --no-yolo"
+        before = self.snapshot()
+        status, stderr, _ = self.run_pty(body, self.SURGE_QUESTION, b"\n")
+        self.assertNotEqual(status, 0)
+        self.assertIn("another macOS user: fixture-user.", stderr)
+        self.assertIn("Cancelled; nothing changed.", stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.surge_sets(), [])
+        status, stderr, _ = self.run_pty(body, self.SURGE_QUESTION, b"y\n")
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("surge-set ProxyGroupSelection.Claude=JP 1", self.surge_sets())
+
+    def test_use_without_a_question_refuses_shared_surge_switch(self):
+        self.surge_account()
+        before = self.snapshot()
+        for options in ("--no-yolo", "--no-yolo --close-claude"):
+            result = self.run_body(self.OTHER_USER + "main use kept " + options, success=False, stdin="y\n")
+            self.assertIn("needs confirmation", result.stderr)
+        status, stderr, _ = self.run_pty(self.OTHER_USER + "main use kept --no-yolo --close-claude")
+        self.assertNotEqual(status, 0)
+        self.assertNotIn("Switch Surge (", stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.surge_sets(), [])
+
+    def test_no_surge_question_when_alone_or_nothing_changes(self):
+        self.surge_account()
+        result = self.run_body("main use kept --no-yolo")
+        self.assertNotIn("another macOS user", result.stderr)
+        self.assertIn("surge-set ProxyGroupSelection.Claude=JP 1", self.surge_sets())
+        (self.accounts / "kept.surge").write_text('{"Claude":"US1"}')
+        result = self.run_body(self.OTHER_USER + "main use kept --no-yolo")
+        self.assertNotIn("another macOS user", result.stderr)
+
+    def test_new_and_surge_command_respect_the_shared_surge_question(self):
+        self.surge_account("US1")
+        before = self.snapshot()
+        result = self.run_body(self.OTHER_USER + "main new", success=False, stdin="\n1\n1\n")
+        self.assertIn("Cancelled; nothing changed.", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        result = self.run_body(self.OTHER_USER + "main surge kept", stdin="1\n1\n")
+        self.assertIn("Surge not switched", result.stderr)
+        self.assertEqual(json.loads((self.accounts / "kept.surge").read_text()), {"Claude": "JP 1"})
+        self.assertEqual(self.surge_sets(), [])
+
+    def test_other_claude_users_lists_only_other_users_claude(self):
+        result = self.run_body(r"""
+id() { case "$1" in -u) echo 501 ;; -un) echo "user$2" ;; esac; }
+ps() { cat <<'PROCESSES'
+  10 501 /Users/me/.local/bin/claude
+  11 0 /bin/claude
+  12 502 /Users/a/.local/bin/claude
+  13 502 claude
+  14 503 /Applications/Claude.app/Contents/MacOS/Claude
+  15 504 /bin/zsh
+PROCESSES
+}
+other_claude_users
+""", process_mocks=False)
+        self.assertEqual(result.stdout, "user502\nuser503\n")
 
     SWITCH_NOTE = "switch Surge to the right profile for the new account before logging in"
 
